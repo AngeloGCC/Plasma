@@ -97,8 +97,7 @@ html, body {
   color: var(--text);
   font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
-  overflow-x: hidden;
-  overscroll-behavior-y: contain;
+  overflow-x: clip;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }

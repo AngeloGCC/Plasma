@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'plasma-pwa-v19';
+const CACHE_NAME = 'plasma-pwa-v20';
 const STATIC_ASSETS = ['./', './index.html', './styles.css', './cloudAdapter.js', './app.js', './manifest.json', './icon.svg', './icon-192.png'];
 
 self.addEventListener('install', (event) => {
