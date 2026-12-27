@@ -1,0 +1,1209 @@
+'use strict';
+
+// Adaptador Cloud Supabase + TMDB + Internet Archive + OpenSubtitles para o Plasma
+// Funciona 100% no GitHub Pages, Android APK, iPhone PWA e Electron com sincronização real!
+(() => {
+  const SUPABASE_URL = 'https://uenapmeypsdyjwuiumbf.supabase.co';
+  const SUPABASE_KEY = 'sb_publishable_SNoeppfGHdNIJubeSR6Gbw_5ddcWhbQ';
+  const TMDB_CACHE = new Map();
+  const CACHE_TTL = 10 * 60 * 1000;
+
+  let cachedTmdbKey = localStorage.getItem('plasma_tmdb_key_cache') || '';
+  let currentAccount = null;
+
+  function getSession() {
+    try {
+      return JSON.parse(localStorage.getItem('plasma_sb_session') || 'null');
+    } catch {
+      return null;
+    }
+  }
+
+  function saveSession(sess) {
+    if (sess && sess.access_token) {
+      localStorage.setItem('plasma_sb_session', JSON.stringify(sess));
+      localStorage.setItem('plasma_auth_token', sess.access_token);
+    } else {
+      localStorage.removeItem('plasma_sb_session');
+      localStorage.removeItem('plasma_auth_token');
+    }
+  }
+
+  async function sha256Hex(text) {
+    const data = new TextEncoder().encode(text);
+    const buf = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function hashPin(pin) {
+    const clean = String(pin || '').trim();
+    if (!clean) return '';
+    return sha256Hex(`plasma-pin-v1:${clean}`);
+  }
+
+  function randomDigits(len) {
+    const arr = new Uint8Array(len);
+    crypto.getRandomValues(arr);
+    return Array.from(arr, (b) => String(b % 10)).join('');
+  }
+
+  async function refreshSessionIfNeeded() {
+    const sess = getSession();
+    if (!sess) return null;
+    if (sess.expires_at && Date.now() / 1000 < sess.expires_at - 60) return sess;
+    if (!sess.refresh_token) return sess;
+    try {
+      const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: sess.refresh_token }),
+      });
+      if (!res.ok) return sess;
+      const next = await res.json();
+      if (next.access_token) {
+        const merged = { ...sess, ...next, expires_at: Math.floor(Date.now() / 1000) + Number(next.expires_in || 3600) };
+        saveSession(merged);
+        return merged;
+      }
+    } catch {}
+    return sess;
+  }
+
+  async function sbRest(tableAndQuery, { method = 'GET', body, prefer } = {}) {
+    const sess = await refreshSessionIfNeeded();
+    if (!sess?.access_token) {
+      const err = new Error('Faça login para continuar.');
+      err.status = 401;
+      err.requireAuth = true;
+      throw err;
+    }
+    const headers = {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${sess.access_token}`,
+      'Content-Type': 'application/json',
+    };
+    if (prefer) headers.Prefer = prefer;
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/${tableAndQuery}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const msg = (data && (data.message || data.error_description || data.error)) || `Erro Supabase (${res.status})`;
+      const err = new Error(msg);
+      err.status = res.status;
+      if (res.status === 401) err.requireAuth = true;
+      throw err;
+    }
+    return data;
+  }
+
+  async function sbFunction(fnName, { method = 'GET', body } = {}) {
+    const sess = await refreshSessionIfNeeded();
+    if (!sess?.access_token) throw new Error('Não autenticado.');
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/${fnName}`, {
+      method,
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${sess.access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.message || `Erro Edge Function (${res.status})`);
+    return data;
+  }
+
+  async function getTmdbKeyCloud() {
+    if (cachedTmdbKey) return cachedTmdbKey;
+    try {
+      const rows = await sbRest('app_settings?key=eq.tmdb_api_key&select=value');
+      if (rows && rows[0]?.value) {
+        cachedTmdbKey = String(rows[0].value).trim();
+        localStorage.setItem('plasma_tmdb_key_cache', cachedTmdbKey);
+      }
+    } catch {}
+    return cachedTmdbKey;
+  }
+
+  async function fetchTmdb(endpointPath) {
+    const key = await getTmdbKeyCloud();
+    if (!key) throw new Error('NO_TMDB_KEY');
+    const cacheKey = `${endpointPath}::${key.slice(0, 6)}`;
+    const c = TMDB_CACHE.get(cacheKey);
+    if (c && Date.now() - c.ts < CACHE_TTL) return c.data;
+    const sep = endpointPath.includes('?') ? '&' : '?';
+    const res = await fetch(`https://api.themoviedb.org/3/${endpointPath}${sep}api_key=${encodeURIComponent(key)}&language=pt-BR`);
+    if (!res.ok) throw new Error(`TMDB HTTP ${res.status}`);
+    const data = await res.json();
+    TMDB_CACHE.set(cacheKey, { ts: Date.now(), data });
+    return data;
+  }
+
+  const ADULT_CONTENT_RE = /\b(porn|porno|pornografia|xxx|hentai|xvideos|xnxx|pornhub|xhamster|redtube|youporn|brazzers|bangbros|onlyfans|chaturbate|stripchat|bongacams|livejasmin|camsoda|rule34|nhentai|hanime|erotica|nsfw|milf|bukkake|gangbang|bdsm|camgirl|escort|sex\s*tape|hardcore\s*sex|jav\s*uncensored)\b/i;
+
+  function isAdultText(text = '') {
+    return ADULT_CONTENT_RE.test(String(text || ''));
+  }
+
+  function mapTmdbItem(r, fallbackType = 'movie') {
+    const type = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : r.title ? 'movie' : fallbackType;
+    return {
+      tmdbId: Number(r.id),
+      type,
+      title: r.title || r.name || '',
+      originalTitle: r.original_title || r.original_name || '',
+      year: r.release_date || r.first_air_date || '',
+      poster: r.poster_path ? `https://image.tmdb.org/t/p/w500${r.poster_path}` : '',
+      backdrop: r.backdrop_path ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}` : '',
+      overview: r.overview || '',
+      rating: Number(r.vote_average || 0),
+    };
+  }
+
+  function formatProfile(r) {
+    return {
+      id: Number(r.id),
+      name: r.name,
+      color: r.color || '#8b5cf6',
+      avatar: r.avatar || '🎬',
+      is_kids: Boolean(r.is_kids),
+      is_master: Boolean(r.is_master),
+      has_pin: Boolean(r.pin_hash),
+      max_rating: r.max_rating || (r.is_kids ? '10' : ''),
+      prefs: r.prefs_json || {},
+    };
+  }
+
+  async function ensureAccountLoaded() {
+    if (currentAccount) return currentAccount;
+    const sess = await refreshSessionIfNeeded();
+    if (!sess?.user?.id) return null;
+    const rows = await sbRest(`accounts?id=eq.${sess.user.id}&select=*`);
+    if (!rows || !rows[0]) return null;
+    currentAccount = {
+      id: rows[0].id,
+      username: rows[0].user_id,
+      displayName: rows[0].display_name || rows[0].user_id,
+      role: rows[0].role,
+      active: rows[0].active,
+    };
+    return currentAccount;
+  }
+
+  async function notifyAdminsCloud(type, title, body) {
+    try {
+      const admins = await sbRest('accounts?role=eq.admin&active=eq.true&select=id');
+      for (const a of admins || []) {
+        await sbRest('notifications', { method: 'POST', body: { account_id: a.id, type, title, body } });
+      }
+    } catch {}
+  }
+
+  async function handleCloudApi(rawUrl, opts = {}) {
+    const u = new URL(rawUrl, location.origin);
+    const pathname = u.pathname;
+    const method = String(opts.method || 'GET').toUpperCase();
+    const headers = opts.headers || {};
+    const profileId = Number(headers['x-profile-id'] || localStorage.getItem('plasma_profile_id') || 0);
+    const body = typeof opts.body === 'string' ? JSON.parse(opts.body || '{}') : opts.body || {};
+
+    // Downloads locais continuam indo ao server.js local no Electron
+    if (pathname.startsWith('/api/downloads') && window.plasmaBridge?.isElectron) {
+      return null; // null = fallback para fetch local
+    }
+
+    // ---------- AUTH ----------
+    if (pathname === '/api/auth/login' && method === 'POST') {
+      const username = String(body.username || '').trim();
+      const password = String(body.password || '').trim();
+      const email = username.includes('@') ? username : `${username}@plasma.local`;
+      const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+        method: 'POST',
+        headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.access_token) {
+        throw new Error('Usuário ou senha inválidos.');
+      }
+      saveSession({ ...data, expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600) });
+      currentAccount = null;
+      const acc = await ensureAccountLoaded();
+      if (!acc || !acc.active) {
+        saveSession(null);
+        throw new Error('Conta inativa ou não registrada.');
+      }
+      // Se o usuário informou um nome inicial para o Master no login
+      if (body.masterName && String(body.masterName).trim()) {
+        const profs = await sbRest(`profiles?account_id=eq.${acc.id}&is_master=eq.true&select=id`);
+        if (profs && profs[0]) {
+          await sbRest(`profiles?id=eq.${profs[0].id}`, {
+            method: 'PATCH',
+            body: { name: String(body.masterName).trim().slice(0, 24) },
+          });
+        }
+      }
+      return { token: data.access_token, account: acc };
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      saveSession(null);
+      currentAccount = null;
+      return { ok: true };
+    }
+
+    if (pathname === '/api/auth/me' && method === 'GET') {
+      const acc = await ensureAccountLoaded();
+      if (!acc) {
+        const err = new Error('Sessão inválida.');
+        err.status = 401;
+        err.requireAuth = true;
+        throw err;
+      }
+      const notifs = await sbRest(`notifications?account_id=eq.${acc.id}&is_read=eq.false&select=id`).catch(() => []);
+      return { account: acc, unreadNotifications: (notifs || []).length };
+    }
+
+    const acc = await ensureAccountLoaded();
+    if (!acc) {
+      const err = new Error('Faça login para continuar.');
+      err.status = 401;
+      err.requireAuth = true;
+      throw err;
+    }
+
+    // ---------- INFO & SETTINGS ----------
+    if (pathname === '/api/info' && method === 'GET') {
+      const key = await getTmdbKeyCloud();
+      return {
+        name: 'Plasma',
+        version: '2.5.0-cloud',
+        hasTmdbKey: Boolean(key),
+        tmdbKeyHint: key ? `${key.slice(0, 4)}...${key.slice(-4)}` : '',
+      };
+    }
+
+    if (pathname === '/api/settings/tmdb' && method === 'POST') {
+      const apiKey = String(body.apiKey || '').trim();
+      cachedTmdbKey = apiKey;
+      localStorage.setItem('plasma_tmdb_key_cache', apiKey);
+      if (acc.role === 'admin') {
+        await sbRest('app_settings', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: { key: 'tmdb_api_key', value: apiKey, updated_at: new Date().toISOString() },
+        }).catch(() => {});
+      }
+      TMDB_CACHE.clear();
+      return { ok: true, hasTmdbKey: Boolean(apiKey) };
+    }
+
+    // ---------- PROFILES (Master + PIN obrigatório ao criar 2º perfil) ----------
+    if (pathname === '/api/profiles' && method === 'GET') {
+      let rows = await sbRest(`profiles?account_id=eq.${acc.id}&order=is_master.desc,id.asc`);
+      if (!rows || !rows.length) {
+        rows = await sbRest('profiles', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: { account_id: acc.id, name: acc.displayName || 'Principal', avatar: '🎬', color: '#8b5cf6', is_master: true },
+        });
+      }
+      return (rows || []).map(formatProfile);
+    }
+
+    if (pathname === '/api/profiles' && method === 'POST') {
+      const name = String(body.name || '').trim().slice(0, 24);
+      if (!name) throw new Error('Informe o nome do perfil.');
+      const existing = await sbRest(`profiles?account_id=eq.${acc.id}&order=is_master.desc,id.asc`);
+      const master = existing.find((p) => p.is_master) || existing[0];
+
+      if (existing.length >= 1 && master && !master.pin_hash) {
+        const newMasterPin = String(body.newMasterPin || '').trim();
+        if (!/^\d{4,6}$/.test(newMasterPin)) {
+          throw new Error('Crie um PIN de 4 a 6 dígitos para o seu perfil Master antes de criar outro perfil.');
+        }
+        await sbRest(`profiles?id=eq.${master.id}`, {
+          method: 'PATCH',
+          body: { pin_hash: await hashPin(newMasterPin) },
+        });
+      } else if (master && master.pin_hash) {
+        const supplied = String(body.masterPin || headers['x-master-pin'] || '').trim();
+        if (!supplied || (await hashPin(supplied)) !== master.pin_hash) {
+          throw new Error('PIN do perfil Master inválido.');
+        }
+      }
+
+      const childPin = String(body.pin || '').trim();
+      const created = await sbRest('profiles', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: {
+          account_id: acc.id,
+          name,
+          avatar: String(body.avatar || '🎬').slice(0, 8),
+          color: String(body.color || '#8b5cf6').slice(0, 20),
+          is_master: false,
+          is_kids: Boolean(body.is_kids),
+          max_rating: body.is_kids ? String(body.max_rating || '10') : '',
+          pin_hash: childPin ? await hashPin(childPin) : '',
+        },
+      });
+      return formatProfile(created[0]);
+    }
+
+    const verifyPinM = pathname.match(/^\/api\/profiles\/(\d+)\/verify-pin$/);
+    if (verifyPinM && method === 'POST') {
+      const rows = await sbRest(`profiles?id=eq.${verifyPinM[1]}&account_id=eq.${acc.id}`);
+      const p = rows[0];
+      if (!p) throw new Error('Perfil não encontrado.');
+      if (!p.pin_hash) return { ok: true, profile: formatProfile(p) };
+      if ((await hashPin(body.pin || '')) !== p.pin_hash) throw new Error('PIN incorreto.');
+      return { ok: true, profile: formatProfile(p) };
+    }
+
+    const profIdM = pathname.match(/^\/api\/profiles\/(\d+)$/);
+    if (profIdM && method === 'PUT') {
+      const id = Number(profIdM[1]);
+      const all = await sbRest(`profiles?account_id=eq.${acc.id}`);
+      const target = all.find((x) => Number(x.id) === id);
+      const master = all.find((x) => x.is_master) || all[0];
+      if (!target) throw new Error('Perfil não encontrado.');
+      if (master && master.pin_hash) {
+        const supplied = String(body.masterPin || headers['x-master-pin'] || '').trim();
+        if (!supplied || (await hashPin(supplied)) !== master.pin_hash) throw new Error('PIN do perfil Master inválido.');
+      }
+      const patch = {
+        name: body.name !== undefined ? String(body.name).trim().slice(0, 24) : target.name,
+        avatar: body.avatar !== undefined ? String(body.avatar).slice(0, 8) : target.avatar,
+        color: body.color !== undefined ? String(body.color).slice(0, 20) : target.color,
+        is_kids: target.is_master ? false : Boolean(body.is_kids ?? target.is_kids),
+        max_rating: target.is_master ? '' : body.is_kids ? String(body.max_rating || '10') : '',
+      };
+      if (body.pin && /^\d{4,6}$/.test(String(body.pin).trim())) {
+        patch.pin_hash = await hashPin(body.pin);
+      }
+      const updated = await sbRest(`profiles?id=eq.${id}`, { method: 'PATCH', prefer: 'return=representation', body: patch });
+      return formatProfile(updated[0]);
+    }
+
+    if (profIdM && method === 'DELETE') {
+      const id = Number(profIdM[1]);
+      const all = await sbRest(`profiles?account_id=eq.${acc.id}`);
+      const target = all.find((x) => Number(x.id) === id);
+      const master = all.find((x) => x.is_master) || all[0];
+      if (!target) throw new Error('Perfil não encontrado.');
+      if (target.is_master) throw new Error('O perfil Master não pode ser excluído.');
+      if (master && master.pin_hash) {
+        const supplied = String(body.masterPin || headers['x-master-pin'] || '').trim();
+        if (!supplied || (await hashPin(supplied)) !== master.pin_hash) throw new Error('PIN do perfil Master inválido.');
+      }
+      await sbRest(`profiles?id=eq.${id}`, { method: 'DELETE' });
+      return { ok: true };
+    }
+
+    if (pathname === '/api/profile/prefs') {
+      if (method === 'GET') {
+        const rows = await sbRest(`profiles?id=eq.${profileId}&select=prefs_json`);
+        return rows[0]?.prefs_json || {};
+      }
+      const rows = await sbRest(`profiles?id=eq.${profileId}&select=prefs_json`);
+      const merged = { ...(rows[0]?.prefs_json || {}), ...body };
+      await sbRest(`profiles?id=eq.${profileId}`, { method: 'PATCH', body: { prefs_json: merged } });
+      return { ok: true, prefs: merged };
+    }
+
+    // ---------- ADMIN PANEL ----------
+    if (pathname === '/api/admin/accounts/generate' && method === 'GET') {
+      return { username: randomDigits(10), password: randomDigits(6) };
+    }
+    if (pathname === '/api/admin/accounts') {
+      return sbFunction('admin-accounts', { method, body: method === 'POST' ? body : undefined });
+    }
+    const admAccM = pathname.match(/^\/api\/admin\/accounts\/([^/]+)$/);
+    if (admAccM) {
+      return sbFunction('admin-accounts', { method, body: { ...body, id: admAccM[1] } });
+    }
+    if (pathname === '/api/admin/suggestions' && method === 'GET') {
+      const rows = await sbRest('suggestions?order=id.desc');
+      return (rows || []).map((r) => ({ id: r.id, username: r.user_id, message: r.message, status: r.status }));
+    }
+    const sugDoneM = pathname.match(/^\/api\/admin\/suggestions\/(\d+)\/done$/);
+    if (sugDoneM && method === 'POST') {
+      await sbRest(`suggestions?id=eq.${sugDoneM[1]}`, { method: 'PATCH', body: { status: 'done' } });
+      return { ok: true };
+    }
+    if (pathname === '/api/admin/submissions' && method === 'GET') {
+      const [repos, items] = await Promise.all([
+        sbRest('custom_repos?status=eq.pending&order=id.desc'),
+        sbRest('custom_items?status=eq.pending&repo_id=is.null&order=id.desc'),
+      ]);
+      return { repos: repos || [], items: items || [] };
+    }
+    const subDecM = pathname.match(/^\/api\/admin\/submissions\/(repo|item)\/(\d+)$/);
+    if (subDecM && method === 'POST') {
+      const [, kind, id] = subDecM;
+      const decision = body.decision === 'reject' ? 'rejected' : 'approved';
+      const table = kind === 'repo' ? 'custom_repos' : 'custom_items';
+      const rows = await sbRest(`${table}?id=eq.${id}&select=*`);
+      await sbRest(`${table}?id=eq.${id}`, { method: 'PATCH', body: { status: decision } });
+      if (kind === 'repo') {
+        await sbRest(`custom_items?repo_id=eq.${id}`, { method: 'PATCH', body: { status: decision } });
+      }
+      if (rows[0]?.owner_account_id) {
+        await sbRest('notifications', {
+          method: 'POST',
+          body: {
+            account_id: rows[0].owner_account_id,
+            type: 'approval',
+            title: decision === 'approved' ? `Aprovado: ${rows[0].name || rows[0].title}` : `Recusado: ${rows[0].name || rows[0].title}`,
+            body: decision === 'approved' ? 'Publicado para todas as contas!' : 'Mantido apenas na sua conta.',
+          },
+        }).catch(() => {});
+      }
+      return { ok: true, status: decision };
+    }
+
+    // ---------- SUGGESTIONS & NOTIFICATIONS ----------
+    if (pathname === '/api/suggestions' && method === 'POST') {
+      const message = String(body.message || '').trim().slice(0, 1000);
+      if (!message) throw new Error('Escreva sua sugestão.');
+      await sbRest('suggestions', {
+        method: 'POST',
+        body: { account_id: acc.id, user_id: acc.username, message },
+      });
+      await notifyAdminsCloud('suggestion', `Nova sugestão de ${acc.displayName}`, message.slice(0, 140));
+      return { ok: true };
+    }
+    if (pathname === '/api/notifications' && method === 'GET') {
+      // Verifica lançamentos da Lista de Espera e gera notificação automaticamente
+      try {
+        const today = new Date().toISOString().slice(0, 10);
+        const profs = await sbRest(`profiles?account_id=eq.${acc.id}&select=id`);
+        const pids = (profs || []).map((p) => p.id);
+        if (pids.length) {
+          const due = await sbRest(`waitlist?profile_id=in.(${pids.join(',')})&notified=eq.false&select=*`);
+          for (const w of due || []) {
+            const rd = String(w.release_date || '').trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(rd) && rd <= today) {
+              await sbRest(`waitlist?profile_id=eq.${w.profile_id}&media_type=eq.${w.media_type}&tmdb_id=eq.${w.tmdb_id}`, {
+                method: 'PATCH',
+                body: { notified: true },
+              }).catch(() => {});
+              await sbRest('notifications', {
+                method: 'POST',
+                body: {
+                  account_id: acc.id,
+                  type: 'waitlist',
+                  title: `Lançamento disponível: ${w.title}`,
+                  body: `O título da sua Lista de Espera chegou (${rd})!`,
+                },
+              }).catch(() => {});
+            }
+          }
+        }
+      } catch {}
+      const items = await sbRest(`notifications?account_id=eq.${acc.id}&order=id.desc&limit=40`);
+      const mapped = (items || []).map((n) => ({
+        id: n.id,
+        type: n.type,
+        title: n.title,
+        body: n.body,
+        isRead: n.is_read,
+        createdAt: n.created_at,
+      }));
+      return { unread: mapped.filter((n) => !n.isRead).length, items: mapped };
+    }
+    if (pathname === '/api/notifications/read-all' && method === 'POST') {
+      await sbRest(`notifications?account_id=eq.${acc.id}&is_read=eq.false`, { method: 'PATCH', body: { is_read: true } });
+      return { ok: true };
+    }
+
+    // ---------- WATCHLIST, FAVORITES, WAITLIST, RATINGS, FLAGS, HISTORY ----------
+    const toggleListTable = async (table, extra = {}) => {
+      const tmdbId = Number(body.tmdbId || 0);
+      const type = body.type === 'tv' ? 'tv' : 'movie';
+      const ex = await sbRest(`${table}?profile_id=eq.${profileId}&media_type=eq.${type}&tmdb_id=eq.${tmdbId}&select=tmdb_id`);
+      if (ex && ex.length) {
+        await sbRest(`${table}?profile_id=eq.${profileId}&media_type=eq.${type}&tmdb_id=eq.${tmdbId}`, { method: 'DELETE' });
+        return { active: false, inList: false };
+      }
+      await sbRest(table, {
+        method: 'POST',
+        body: {
+          profile_id: profileId,
+          tmdb_id: tmdbId,
+          media_type: type,
+          title: String(body.title || ''),
+          year: String(body.year || ''),
+          poster: String(body.poster || ''),
+          backdrop: String(body.backdrop || ''),
+          overview: String(body.overview || ''),
+          rating: Number(body.rating || 0),
+          ...extra,
+        },
+      });
+      return { active: true, inList: true };
+    };
+
+    const mapMediaRow = (r) => ({
+      tmdbId: Number(r.tmdb_id),
+      type: r.media_type,
+      title: r.title,
+      year: r.year || '',
+      releaseDate: r.release_date || '',
+      poster: r.poster || '',
+      backdrop: r.backdrop || '',
+      overview: r.overview || '',
+      rating: Number(r.rating || 0),
+      season: r.season || 1,
+      episode: r.episode || 1,
+      serverId: r.server_id || 'vidsrc',
+      positionSec: Number(r.position_sec || 0),
+      durationSec: Number(r.duration_sec || 0),
+    });
+
+    if (pathname === '/api/online/watchlist' && method === 'GET') {
+      return (await sbRest(`online_watchlist?profile_id=eq.${profileId}&order=created_at.desc`)).map(mapMediaRow);
+    }
+    if (pathname === '/api/online/watchlist/toggle' && method === 'POST') return toggleListTable('online_watchlist');
+
+    if (pathname === '/api/online/favorites' && method === 'GET') {
+      return (await sbRest(`favorites?profile_id=eq.${profileId}&order=created_at.desc`)).map(mapMediaRow);
+    }
+    if (pathname === '/api/online/favorites/toggle' && method === 'POST') return toggleListTable('favorites');
+
+    if (pathname === '/api/online/waitlist' && method === 'GET') {
+      return (await sbRest(`waitlist?profile_id=eq.${profileId}&order=created_at.desc`)).map(mapMediaRow);
+    }
+    if (pathname === '/api/online/waitlist/toggle' && method === 'POST') {
+      return toggleListTable('waitlist', { release_date: String(body.releaseDate || body.year || '') });
+    }
+
+    if (pathname === '/api/online/ratings' && method === 'GET') {
+      const rows = await sbRest(`user_ratings?profile_id=eq.${profileId}`);
+      return (rows || []).map((r) => ({ tmdbId: Number(r.tmdb_id), type: r.media_type, score: Number(r.score) }));
+    }
+    if (pathname === '/api/online/ratings' && method === 'POST') {
+      const score = Math.round(Math.max(0, Math.min(5, Number(body.score || 0))) * 10) / 10;
+      await sbRest('user_ratings', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: {
+          profile_id: profileId,
+          tmdb_id: Number(body.tmdbId),
+          media_type: body.type === 'tv' ? 'tv' : 'movie',
+          score,
+          updated_at: new Date().toISOString(),
+        },
+      });
+      return { ok: true, score };
+    }
+
+    if (pathname === '/api/online/flags' && method === 'GET') {
+      const rows = await sbRest(`profile_title_flags?profile_id=eq.${profileId}&order=created_at.desc`);
+      const m = (rows || []).map((r) => ({ tmdbId: Number(r.tmdb_id), type: r.media_type, flag: r.flag, title: r.title, poster: r.poster }));
+      return { hidden: m.filter((x) => x.flag === 'hidden'), watched: m.filter((x) => x.flag === 'watched') };
+    }
+    if (pathname === '/api/online/flags/toggle' && method === 'POST') {
+      const tmdbId = Number(body.tmdbId || 0);
+      const type = body.type === 'tv' ? 'tv' : 'movie';
+      const flag = body.flag === 'watched' ? 'watched' : 'hidden';
+      const ex = await sbRest(`profile_title_flags?profile_id=eq.${profileId}&media_type=eq.${type}&tmdb_id=eq.${tmdbId}&flag=eq.${flag}&select=tmdb_id`);
+      if (ex && ex.length) {
+        await sbRest(`profile_title_flags?profile_id=eq.${profileId}&media_type=eq.${type}&tmdb_id=eq.${tmdbId}&flag=eq.${flag}`, { method: 'DELETE' });
+        return { active: false, flag };
+      }
+      await sbRest('profile_title_flags', {
+        method: 'POST',
+        body: { profile_id: profileId, tmdb_id: tmdbId, media_type: type, flag, title: String(body.title || ''), poster: String(body.poster || '') },
+      });
+      return { active: true, flag };
+    }
+
+    if (pathname === '/api/online/history' && method === 'GET') {
+      return (await sbRest(`online_history?profile_id=eq.${profileId}&order=updated_at.desc&limit=20`)).map(mapMediaRow);
+    }
+    if (pathname === '/api/online/history' && method === 'POST') {
+      await sbRest('online_history', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: {
+          profile_id: profileId,
+          tmdb_id: Number(body.tmdbId),
+          media_type: body.type === 'tv' ? 'tv' : 'movie',
+          title: String(body.title || ''),
+          year: String(body.year || ''),
+          poster: String(body.poster || ''),
+          backdrop: String(body.backdrop || ''),
+          overview: String(body.overview || ''),
+          rating: Number(body.rating || 0),
+          season: Math.max(1, Number(body.season || 1)),
+          episode: Math.max(1, Number(body.episode || 1)),
+          server_id: String(body.serverId || 'vidsrc'),
+          updated_at: new Date().toISOString(),
+        },
+      });
+      return { ok: true };
+    }
+
+    if (pathname === '/api/online/history/progress' && method === 'POST') {
+      const tmdbId = Number(body.tmdbId || 0);
+      const type = body.type === 'tv' ? 'tv' : 'movie';
+      const pos = Math.max(0, Number(body.positionSec || 0));
+      const dur = Math.max(0, Number(body.durationSec || 0));
+      const watched = dur > 0 && pos / dur >= 0.9;
+      await sbRest(`online_history?profile_id=eq.${profileId}&media_type=eq.${type}&tmdb_id=eq.${tmdbId}`, {
+        method: 'PATCH',
+        body: {
+          position_sec: pos,
+          duration_sec: dur,
+          watched,
+          updated_at: new Date().toISOString(),
+        },
+      }).catch(() => {});
+      return { ok: true, positionSec: pos, durationSec: dur, watched };
+    }
+
+    // ---------- REPOS & CUSTOM ITEMS ----------
+    if (pathname === '/api/player/sources' && method === 'GET') {
+      const repos = await sbRest('custom_repos?order=id.asc');
+      return { repos: (repos || []).map((r) => ({ id: r.id, name: r.name, kind: r.kind, status: r.status })) };
+    }
+    if (pathname === '/api/custom/items' && method === 'GET') {
+      const q = String(u.searchParams.get('q') || '').trim().toLowerCase();
+      const repoId = Number(u.searchParams.get('repoId') || 0);
+      let rows = await sbRest(`custom_items?order=id.desc${repoId ? `&repo_id=eq.${repoId}` : ''}`);
+      rows = (rows || []).map((r) => ({
+        id: r.id,
+        source: 'custom',
+        title: r.title,
+        type: r.media_type === 'tv' ? 'tv' : 'movie',
+        category: r.category || 'Filmes',
+        year: r.year || '',
+        poster: r.poster || '',
+        overview: r.description || '',
+        streamUrl: r.stream_url || '',
+        pageUrl: r.page_url || '',
+        episodes: Array.isArray(r.episodes_json) ? r.episodes_json : [],
+        repoId: r.repo_id,
+        status: r.status,
+      }));
+      return q ? rows.filter((r) => (r.title + ' ' + r.overview).toLowerCase().includes(q)) : rows;
+    }
+    if (pathname === '/api/custom/items' && method === 'POST') {
+      const rawUrl = String(body.url || '').trim();
+      const isDirect = /\.(mp4|webm|ogv|m4v|m3u8)(\?.*)?$/i.test(rawUrl);
+      const status = acc.role === 'admin' ? 'approved' : 'pending';
+      const res = await sbRest('custom_items', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: {
+          owner_account_id: acc.id,
+          title: String(body.title || '').trim(),
+          media_type: body.type === 'tv' || (body.episodes || []).length > 1 ? 'tv' : 'movie',
+          year: String(body.year || ''),
+          poster: String(body.poster || ''),
+          description: String(body.description || ''),
+          stream_url: isDirect ? rawUrl : '',
+          page_url: isDirect ? '' : rawUrl,
+          episodes_json: Array.isArray(body.episodes) ? body.episodes : [],
+          status,
+        },
+      });
+      if (status === 'pending') await notifyAdminsCloud('submission', `Novo link pendente: ${body.title}`, `Enviado por ${acc.displayName}`);
+      return { ok: true, id: res[0]?.id, status };
+    }
+    const delCiM = pathname.match(/^\/api\/custom\/items\/(\d+)$/);
+    if (delCiM && method === 'DELETE') {
+      await sbRest(`custom_items?id=eq.${delCiM[1]}`, { method: 'DELETE' });
+      return { ok: true };
+    }
+    if (pathname === '/api/custom/repos' && method === 'GET') {
+      return sbRest('custom_repos?order=id.desc');
+    }
+    async function syncCustomRepoCloud(repo) {
+      const importedItems = [];
+      try {
+        if (repo.kind === 'archive_collection') {
+          let col = String(repo.url || '').trim();
+          const m = col.match(/archive\.org\/details\/([^/?#]+)/i);
+          if (m) col = decodeURIComponent(m[1]);
+          const q = `mediatype:(movies) AND collection:(${col.replace(/["()]/g, '')})`;
+          const res = await fetch(`https://archive.org/advancedsearch.php?q=${encodeURIComponent(q)}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=description&sort[]=downloads+desc&rows=40&output=json`);
+          const data = await res.json();
+          for (const d of data.response?.docs || []) {
+            importedItems.push({
+              owner_account_id: acc.id,
+              repo_id: repo.id,
+              title: String(d.title || d.identifier),
+              media_type: 'movie',
+              category: repo.name || 'Archive',
+              year: String(d.year || '').slice(0, 4),
+              poster: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+              description: (Array.isArray(d.description) ? d.description.join(' ') : String(d.description || '')).replace(/<[^>]+>/g, ' ').slice(0, 500),
+              stream_url: '',
+              page_url: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
+              episodes_json: [],
+              status: repo.status || 'pending',
+            });
+          }
+        } else if (repo.kind === 'json_url') {
+          const data = await (await fetch(repo.url)).json();
+          const list = Array.isArray(data) ? data : Array.isArray(data.items) ? data.items : [];
+          for (const it of list.slice(0, 100)) {
+            if (!it?.title) continue;
+            importedItems.push({
+              owner_account_id: acc.id,
+              repo_id: repo.id,
+              title: String(it.title).slice(0, 140),
+              media_type: it.type === 'tv' || (Array.isArray(it.episodes) && it.episodes.length > 1) ? 'tv' : 'movie',
+              category: String(it.category || repo.name || 'Filmes'),
+              year: String(it.year || '').slice(0, 10),
+              poster: String(it.poster || ''),
+              description: String(it.description || it.overview || '').slice(0, 500),
+              stream_url: String(it.streamUrl || it.stream_url || it.url || ''),
+              page_url: String(it.pageUrl || it.page_url || ''),
+              episodes_json: Array.isArray(it.episodes) ? it.episodes : [],
+              status: repo.status || 'pending',
+            });
+          }
+        } else if (repo.kind === 'm3u_url') {
+          const txt = await (await fetch(repo.url)).text();
+          const lines = txt.split(/\r?\n/);
+          let curTitle = '';
+          let curPoster = '';
+          for (const line of lines) {
+            const s = line.trim();
+            if (!s) continue;
+            if (s.startsWith('#EXTINF')) {
+              const logoM = s.match(/tvg-logo="([^"]+)"/i);
+              curPoster = logoM ? logoM[1] : '';
+              const comma = s.indexOf(',');
+              curTitle = comma >= 0 ? s.slice(comma + 1).trim() : 'Vídeo';
+            } else if (/^https?:\/\//i.test(s)) {
+              importedItems.push({
+                owner_account_id: acc.id,
+                repo_id: repo.id,
+                title: (curTitle || s.split('/').pop() || 'Vídeo').slice(0, 140),
+                media_type: 'movie',
+                category: repo.name || 'M3U',
+                year: '',
+                poster: curPoster,
+                description: '',
+                stream_url: s,
+                page_url: '',
+                episodes_json: [],
+                status: repo.status || 'pending',
+              });
+              curTitle = '';
+              curPoster = '';
+              if (importedItems.length >= 100) break;
+            }
+          }
+        }
+        if (importedItems.length) {
+          await sbRest(`custom_items?repo_id=eq.${repo.id}`, { method: 'DELETE' }).catch(() => {});
+          await sbRest('custom_items', { method: 'POST', body: importedItems });
+          await sbRest(`custom_repos?id=eq.${repo.id}`, { method: 'PATCH', body: { last_synced_at: new Date().toISOString() } }).catch(() => {});
+        }
+      } catch {}
+      return importedItems.length;
+    }
+
+    if (pathname === '/api/custom/repos' && method === 'POST') {
+      const status = acc.role === 'admin' ? 'approved' : 'pending';
+      const created = await sbRest('custom_repos', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: { owner_account_id: acc.id, name: String(body.name || '').trim(), kind: body.kind || 'archive_collection', url: String(body.url || '').trim(), status },
+      });
+      const repo = created[0];
+      const imported = repo ? await syncCustomRepoCloud(repo) : 0;
+      if (status === 'pending') await notifyAdminsCloud('submission', `Novo repositório pendente: ${body.name}`, `Enviado por ${acc.displayName}`);
+      return { ok: true, id: repo?.id, imported, status };
+    }
+    const syncRepoM = pathname.match(/^\/api\/custom\/repos\/(\d+)\/sync$/);
+    if (syncRepoM && method === 'POST') {
+      const rows = await sbRest(`custom_repos?id=eq.${syncRepoM[1]}`);
+      if (!rows || !rows[0]) throw new Error('Repositório não encontrado.');
+      const imported = await syncCustomRepoCloud(rows[0]);
+      return { ok: true, imported };
+    }
+    const delRepoM = pathname.match(/^\/api\/custom\/repos\/(\d+)$/);
+    if (delRepoM && method === 'DELETE') {
+      await sbRest(`custom_repos?id=eq.${delRepoM[1]}`, { method: 'DELETE' });
+      return { ok: true };
+    }
+
+    // ---------- TMDB / ARCHIVE / SUBTITLES DIRECTO DO BROWSER (CORS NATIVO) ----------
+    if (pathname === '/api/online/recommendations' && method === 'GET') {
+      const hist = await sbRest(`online_history?profile_id=eq.${profileId}&order=updated_at.desc&limit=1`).catch(() => []);
+      if (!hist || !hist[0]) return { reason: '', results: [] };
+      try {
+        const d = await fetchTmdb(`${hist[0].media_type}/${hist[0].tmdb_id}/recommendations?page=1`);
+        return {
+          reason: `Porque você assistiu "${hist[0].title}"`,
+          results: (d.results || []).filter((r) => r.poster_path || r.backdrop_path).slice(0, 18).map((r) => mapTmdbItem(r, hist[0].media_type)),
+        };
+      } catch {
+        return { reason: '', results: [] };
+      }
+    }
+
+    if (pathname === '/api/online/row' && method === 'GET') {
+      const kind = u.searchParams.get('kind') || 'trending';
+      const page = Number(u.searchParams.get('page') || 1);
+      const today = new Date().toISOString().slice(0, 10);
+      const map = {
+        trending: [`trending/all/week?page=${page}`, 'movie'],
+        movies: [`discover/movie?sort_by=popularity.desc&page=${page}`, 'movie'],
+        series: [`discover/tv?sort_by=popularity.desc&page=${page}`, 'tv'],
+        anime: [`discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc&page=${page}`, 'tv'],
+        airing: [`discover/tv?with_genres=16&with_original_language=ja&air_date.lte=${today}&sort_by=popularity.desc&page=${page}`, 'tv'],
+        toprated: [`movie/top_rated?page=${page}`, 'movie'],
+        action: [`discover/movie?with_genres=28&sort_by=popularity.desc&page=${page}`, 'movie'],
+        scifi: [`discover/movie?with_genres=878&sort_by=popularity.desc&page=${page}`, 'movie'],
+      };
+      const [ep, fb] = map[kind] || map.trending;
+      const d = await fetchTmdb(ep);
+      return {
+        results: (d.results || [])
+          .filter((r) => !r.adult && r.media_type !== 'person' && (r.poster_path || r.backdrop_path) && !isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`))
+          .slice(0, 20)
+          .map((r) => mapTmdbItem(r, fb)),
+        hasKey: true,
+      };
+    }
+
+    if (pathname === '/api/online/discover' && method === 'GET') {
+      const category = u.searchParams.get('category') || 'movies';
+      const sub = u.searchParams.get('sub') || 'all';
+      const sortReq = u.searchParams.get('sort') || 'popularity.desc';
+      const langFilter = String(u.searchParams.get('lang') || '').trim();
+      const yearFilter = String(u.searchParams.get('year') || '').trim();
+      let certFilter = String(u.searchParams.get('cert') || '').trim();
+      const page = Math.max(1, Math.min(500, Number(u.searchParams.get('page') || 1)));
+
+      // Modo Infantil rigoroso do perfil ativo
+      let activeProf = null;
+      if (profileId) {
+        const pr = await sbRest(`profiles?id=eq.${profileId}&select=is_kids,max_rating`).catch(() => []);
+        activeProf = pr[0] || null;
+      }
+      if (activeProf && activeProf.is_kids) {
+        const maxR = String(activeProf.max_rating || '10');
+        const allowed = ['L', '10', '12'];
+        if (!certFilter || !allowed.includes(certFilter) || allowed.indexOf(certFilter) > allowed.indexOf(maxR)) {
+          certFilter = allowed.includes(maxR) ? maxR : '10';
+        }
+      }
+
+      const today = new Date().toISOString().slice(0, 10);
+      const sixMonthsAgo = new Date(Date.now() - 180 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      const isMovie = category === 'movies' || (category === 'anime' && sub === 'anime_movies');
+      const mediaEp = isMovie ? 'discover/movie' : 'discover/tv';
+      const sortMap = {
+        'popularity.desc': 'popularity.desc',
+        'vote_average.desc': 'vote_average.desc',
+        'date.desc': isMovie ? 'primary_release_date.desc' : 'first_air_date.desc',
+        'vote_count.desc': 'vote_count.desc',
+      };
+      const sortBy = sortMap[sortReq] || 'popularity.desc';
+      const p = new URLSearchParams({ include_adult: 'false', page: String(page), sort_by: sortBy });
+      if (langFilter && /^[a-z]{2}$/.test(langFilter)) p.set('with_original_language', langFilter);
+      if (yearFilter && /^\d{4}$/.test(yearFilter)) p.set(isMovie ? 'primary_release_year' : 'first_air_date_year', yearFilter);
+      if (certFilter && isMovie) { p.set('certification_country', 'BR'); p.set('certification.lte', certFilter); }
+      else if (activeProf && activeProf.is_kids && !isMovie) p.set('without_genres', '27,53,80,10768');
+      if (sortBy === 'vote_average.desc') p.set('vote_count.gte', category === 'anime' ? '80' : '250');
+      if (sortBy.includes('date.desc')) { p.set(isMovie ? 'primary_release_date.lte' : 'first_air_date.lte', today); p.set('vote_count.gte', '15'); }
+
+      let endpoint = `${mediaEp}?${p.toString()}`;
+      if (category === 'movies') {
+        const MG = { action: '28', adventure: '12', animation: '16', comedy: '35', crime: '80', documentary: '99', drama: '18', family: '10751', fantasy: '14', history: '36', horror: '27', music: '10402', mystery: '9648', romance: '10749', scifi: '878', thriller: '53', war: '10752', western: '37' };
+        if (sub === 'trending') endpoint = `trending/movie/week?page=${page}`;
+        else if (sub === 'now_playing') { p.set('primary_release_date.gte', sixMonthsAgo); p.set('primary_release_date.lte', today); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (sub === 'top_rated') { p.set('sort_by', 'vote_average.desc'); p.set('vote_count.gte', '400'); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (sub === 'classic') { p.set('primary_release_date.lte', '1999-12-31'); p.set('vote_count.gte', '200'); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (sub === 'br') { p.set('with_original_language', 'pt'); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (MG[sub]) { p.set('with_genres', MG[sub]); endpoint = `${mediaEp}?${p.toString()}`; }
+      } else if (category === 'series') {
+        const TG = { action_adventure: '10759', animation: '16', comedy: '35', crime: '80', documentary: '99', drama: '18', family: '10751', kids: '10762', mystery: '9648', reality: '10764', scifi_fantasy: '10765', war_politics: '10768', western: '37' };
+        if (sub === 'trending') endpoint = `trending/tv/week?page=${page}`;
+        else if (sub === 'on_the_air') { p.set('air_date.gte', sixMonthsAgo); p.set('air_date.lte', today); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (sub === 'top_rated') { p.set('sort_by', 'vote_average.desc'); p.set('vote_count.gte', '250'); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (sub === 'kdrama') { p.set('with_original_language', 'ko'); p.set('without_genres', '16'); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (sub === 'br') { p.set('with_original_language', 'pt'); endpoint = `${mediaEp}?${p.toString()}`; }
+        else if (TG[sub]) { p.set('with_genres', TG[sub]); endpoint = `${mediaEp}?${p.toString()}`; }
+      } else if (category === 'anime') {
+        p.set('with_original_language', 'ja');
+        const AG = { action: '16,10759', scifi_fantasy: '16,10765', comedy: '16,35', drama: '16,18', mystery: '16,9648', crime: '16,80', family: '16,10751', kids: '16,10762', war: '16,10768' };
+        if (sub === 'airing') { p.set('with_genres', '16'); p.set('air_date.gte', sixMonthsAgo); p.set('air_date.lte', today); }
+        else if (sub === 'top_rated') { p.set('with_genres', '16'); p.set('sort_by', 'vote_average.desc'); p.set('vote_count.gte', '120'); }
+        else if (sub === 'romance') { p.set('with_genres', '16,18'); p.set('with_keywords', '210024|9840'); }
+        else if (sub === 'dark') { p.set('with_genres', '16,9648'); }
+        else if (AG[sub]) p.set('with_genres', AG[sub]);
+        else p.set('with_genres', '16');
+        endpoint = `${mediaEp}?${p.toString()}`;
+      }
+
+      const d = await fetchTmdb(endpoint);
+      return {
+        results: (d.results || [])
+          .filter((r) => !r.adult && r.media_type !== 'person' && (r.poster_path || r.backdrop_path) && !isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`))
+          .map((r) => mapTmdbItem(r, isMovie ? 'movie' : 'tv')),
+        hasKey: true,
+        page: d.page || page,
+        totalPages: Math.min(500, d.total_pages || 1),
+        totalResults: d.total_results || 0,
+      };
+    }
+
+    if (pathname === '/api/online/search' && method === 'GET') {
+      const rawQ = String(u.searchParams.get('q') || '').trim();
+      const scope = String(u.searchParams.get('scope') || 'all');
+      const mediaFilter = String(u.searchParams.get('media') || 'all');
+      const yearParam = String(u.searchParams.get('year') || '').trim();
+      const minRating = Number(u.searchParams.get('minRating') || 0);
+      const page = Number(u.searchParams.get('page') || 1);
+      const qMatch = rawQ.match(/^["'“”](.+)["'“”]$/);
+      const exactMode = Boolean(qMatch);
+      const cleanQ = (qMatch ? qMatch[1] : rawQ).trim();
+      if (isAdultText(cleanQ)) {
+        return { results: [], people: [], exactMode, hasKey: true, page: 1, totalPages: 1, totalResults: 0 };
+      }
+      const isPureYear = !exactMode && /^\d{4}$/.test(cleanQ) && Number(cleanQ) >= 1888 && Number(cleanQ) <= 2035;
+      const effectiveYear = yearParam || (isPureYear ? cleanQ : '');
+      if (!cleanQ && !effectiveYear) return { results: [], people: [], exactMode, hasKey: true, page: 1, totalPages: 1, totalResults: 0 };
+
+      const needle = cleanQ.toLowerCase();
+      let people = [];
+      let rawItems = [];
+      let totalPages = 1;
+      let totalResults = 0;
+
+      if (effectiveYear && (!cleanQ || isPureYear)) {
+        const isTv = mediaFilter === 'tv' || mediaFilter === 'anime';
+        const ep = isTv
+          ? `discover/tv?first_air_date_year=${effectiveYear}&sort_by=popularity.desc&page=${page}${mediaFilter === 'anime' ? '&with_genres=16&with_original_language=ja' : ''}`
+          : `discover/movie?primary_release_year=${effectiveYear}&sort_by=popularity.desc&page=${page}`;
+        const d = await fetchTmdb(ep);
+        rawItems = (d.results || []).map((r) => ({ ...r, media_type: isTv ? 'tv' : 'movie' }));
+        totalPages = Math.min(100, d.total_pages || 1);
+        totalResults = d.total_results || rawItems.length;
+      } else if (scope === 'person') {
+        const dp = await fetchTmdb(`search/person?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}`);
+        people = (dp.results || []).slice(0, 12).map((p) => ({
+          id: p.id, name: p.name, department: p.known_for_department || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '',
+        }));
+        for (const p of (dp.results || []).slice(0, 6)) {
+          for (const kf of p.known_for || []) rawItems.push(kf);
+        }
+        totalPages = Math.min(20, dp.total_pages || 1);
+        totalResults = rawItems.length;
+      } else {
+        const ep = mediaFilter === 'movie'
+          ? `search/movie?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}${effectiveYear ? `&primary_release_year=${effectiveYear}` : ''}`
+          : mediaFilter === 'tv' || mediaFilter === 'anime'
+            ? `search/tv?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}${effectiveYear ? `&first_air_date_year=${effectiveYear}` : ''}`
+            : `search/multi?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}`;
+        const d = await fetchTmdb(ep);
+        if (scope === 'all') {
+          people = (d.results || []).filter((r) => r.media_type === 'person').slice(0, 10).map((p) => ({
+            id: p.id, name: p.name, department: p.known_for_department || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '',
+          }));
+        }
+        rawItems = (d.results || []).filter((r) => r.media_type !== 'person').map((r) => ({
+          ...r,
+          media_type: r.media_type || (mediaFilter === 'movie' ? 'movie' : 'tv'),
+        }));
+        totalPages = Math.min(100, d.total_pages || 1);
+        totalResults = d.total_results || rawItems.length;
+      }
+
+      const seen = new Set();
+      const results = [];
+      for (const r of rawItems) {
+        if (!r || r.adult || (!r.poster_path && !r.backdrop_path)) continue;
+        if (mediaFilter === 'anime' && !((r.genre_ids || []).includes(16) || r.original_language === 'ja')) continue;
+        const it = mapTmdbItem(r);
+        if (isAdultText(`${it.title} ${it.originalTitle} ${it.overview}`)) continue;
+        if (effectiveYear && !String(it.year || '').startsWith(effectiveYear)) continue;
+        if (minRating > 0 && it.rating < minRating) continue;
+        if (exactMode && !it.title.toLowerCase().includes(needle) && !it.originalTitle.toLowerCase().includes(needle)) continue;
+        const k = `${it.type}:${it.tmdbId}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        results.push(it);
+      }
+      return { results, people, exactMode, hasKey: true, page, totalPages, totalResults: exactMode ? results.length : totalResults };
+    }
+
+    if (pathname === '/api/online/subtitles' && method === 'GET') {
+      const type = u.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
+      const tmdbId = u.searchParams.get('tmdbId');
+      const season = Math.max(1, Number(u.searchParams.get('season') || 1));
+      const episode = Math.max(1, Number(u.searchParams.get('episode') || 1));
+      const LANG_NAMES = {
+        pob: { code: 'pt-BR', label: 'Portuguese (Brazil)' }, por: { code: 'pt', label: 'Portuguese' },
+        eng: { code: 'en', label: 'English' }, spa: { code: 'es', label: 'Spanish' },
+        spl: { code: 'es-419', label: 'Spanish (Latin America)' }, fre: { code: 'fr', label: 'French' },
+        fra: { code: 'fr', label: 'French' }, ger: { code: 'de', label: 'German' }, deu: { code: 'de', label: 'German' },
+        ita: { code: 'it', label: 'Italian' }, ara: { code: 'ar', label: 'Arabic' }, ind: { code: 'id', label: 'Indonesian' },
+        rus: { code: 'ru', label: 'Russian' }, tha: { code: 'th', label: 'Thai' }, jpn: { code: 'ja', label: 'Japanese' },
+        kor: { code: 'ko', label: 'Korean' }, hin: { code: 'hi', label: 'Hindi' }, chi: { code: 'zh', label: 'Chinese' },
+        zho: { code: 'zh', label: 'Chinese' }, dut: { code: 'nl', label: 'Dutch' }, pol: { code: 'pl', label: 'Polish' },
+        tur: { code: 'tr', label: 'Turkish' },
+      };
+      try {
+        const ext = await fetchTmdb(`${type}/${tmdbId}/external_ids`);
+        const imdbId = String(ext.imdb_id || '').trim();
+        if (!imdbId) return { imdbId: '', subtitles: [] };
+        const osUrl = type === 'movie'
+          ? `https://opensubtitles-v3.strem.io/subtitles/movie/${encodeURIComponent(imdbId)}.json`
+          : `https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(imdbId)}:${season}:${episode}.json`;
+        const raw = await (await fetch(osUrl)).json();
+        const perLang = new Map();
+        const subtitles = [];
+        for (const s of raw.subtitles || []) {
+          if (!s?.url) continue;
+          const m = LANG_NAMES[String(s.lang || '').toLowerCase()];
+          if (!m) continue;
+          const cnt = (perLang.get(m.label) || 0) + 1;
+          if (cnt > 2) continue;
+          perLang.set(m.label, cnt);
+          subtitles.push({
+            id: String(s.id || `${s.lang}-${cnt}`),
+            code: m.code,
+            baseLabel: m.label,
+            label: cnt > 1 ? `${m.label} (${cnt})` : m.label,
+            url: String(s.url),
+          });
+        }
+        subtitles.sort((a, b) => a.label.localeCompare(b.label));
+        return { imdbId, subtitles };
+      } catch {
+        return { imdbId: '', subtitles: [] };
+      }
+    }
+
+    if (pathname === '/api/online/details' && method === 'GET') {
+      const type = u.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
+      const tmdbId = u.searchParams.get('tmdbId');
+      const d = await fetchTmdb(`${type}/${tmdbId}?append_to_response=credits`);
+      const directors = type === 'movie'
+        ? (d.credits?.crew || []).filter((c) => c.job === 'Director').map((c) => ({ id: c.id, name: c.name }))
+        : (d.created_by || []).map((c) => ({ id: c.id, name: c.name }));
+      return {
+        tmdbId: Number(d.id), type, title: d.title || d.name || '', originalTitle: d.original_title || d.original_name || '',
+        tagline: d.tagline || '', overview: d.overview || '', rating: Number(d.vote_average || 0), voteCount: Number(d.vote_count || 0),
+        year: String(d.release_date || d.first_air_date || '').slice(0, 4), runtime: Number(d.runtime || d.episode_run_time?.[0] || 0),
+        seasonsCount: Number(d.number_of_seasons || 0), episodesCount: Number(d.number_of_episodes || 0),
+        genres: (d.genres || []).map((g) => g.name), directors: directors.slice(0, 3),
+        poster: d.poster_path ? `https://image.tmdb.org/t/p/w342${d.poster_path}` : '',
+        cast: (d.credits?.cast || []).slice(0, 14).map((p) => ({ id: p.id, name: p.name, character: p.character || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '' })),
+      };
+    }
+
+    if (pathname === '/api/online/tv' && method === 'GET') {
+      const d = await fetchTmdb(`tv/${u.searchParams.get('tmdbId')}`);
+      return { name: d.name || '', seasons: (d.seasons || []).filter((s) => s.season_number > 0).map((s) => ({ season: s.season_number, name: s.name, episodes: s.episode_count || 1 })) };
+    }
+    if (pathname === '/api/online/tv/season' && method === 'GET') {
+      const s = Number(u.searchParams.get('season') || 1);
+      const d = await fetchTmdb(`tv/${u.searchParams.get('tmdbId')}/season/${s}`);
+      return { season: s, episodes: (d.episodes || []).map((e) => ({ episode: e.episode_number, name: e.name || `Episódio ${e.episode_number}` })) };
+    }
+    if (pathname === '/api/online/person' && method === 'GET') {
+      const id = u.searchParams.get('id');
+      const [p, cr] = await Promise.all([fetchTmdb(`person/${id}`), fetchTmdb(`person/${id}/combined_credits`)]);
+      const seen = new Set();
+      const results = [];
+      for (const w of [...(cr.cast || []), ...(cr.crew || [])].sort((a, b) => (b.popularity || 0) - (a.popularity || 0))) {
+        if ((w.media_type !== 'movie' && w.media_type !== 'tv') || (!w.poster_path && !w.backdrop_path)) continue;
+        const k = `${w.media_type}:${w.id}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        results.push(mapTmdbItem(w));
+      }
+      return { person: { id: p.id, name: p.name, department: p.known_for_department || '', biography: p.biography || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w300${p.profile_path}` : '' }, results };
+    }
+
+    if (pathname === '/api/archive/search' && method === 'GET') {
+      const q = String(u.searchParams.get('q') || '').trim();
+      const col = String(u.searchParams.get('collection') || '').trim();
+      const page = Number(u.searchParams.get('page') || 1);
+      if (isAdultText(q)) return { results: [], page, totalResults: 0 };
+      const parts = [
+        'mediatype:(movies)',
+        'NOT collection:(adult* OR erotica* OR xxx* OR porn* OR nsfw* OR stag_films)',
+        'NOT subject:(porn* OR erotica OR xxx OR nsfw OR hentai)',
+      ];
+      if (col) parts.push(`collection:(${col})`);
+      if (q) parts.push(`(title:(${q.replace(/["()]/g, ' ')}) OR description:(${q.replace(/["()]/g, ' ')}))`);
+      const res = await fetch(`https://archive.org/advancedsearch.php?q=${encodeURIComponent(parts.join(' AND '))}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=description&sort[]=downloads+desc&rows=24&page=${page}&output=json`);
+      const data = await res.json();
+      return {
+        results: (data.response?.docs || [])
+          .map((d) => ({
+            source: 'archive', identifier: d.identifier, title: String(d.title || d.identifier), year: String(d.year || '').slice(0, 4),
+            creator: Array.isArray(d.creator) ? d.creator.join(', ') : String(d.creator || ''),
+            overview: (Array.isArray(d.description) ? d.description.join(' ') : String(d.description || '')).replace(/<[^>]+>/g, ' ').slice(0, 500),
+            poster: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+            pageUrl: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
+          }))
+          .filter((it) => !isAdultText(`${it.title} ${it.overview}`)),
+        page,
+        totalResults: Number(data.response?.numFound || 0),
+      };
+    }
+
+    if (pathname === '/api/archive/item' && method === 'GET') {
+      let id = String(u.searchParams.get('id') || '').trim();
+      const m = id.match(/archive\.org\/(?:details|embed|download)\/([^/?#]+)/i);
+      if (m) id = decodeURIComponent(m[1]);
+      const meta = await (await fetch(`https://archive.org/metadata/${encodeURIComponent(id)}`)).json();
+      const files = meta.files || [];
+      const videos = files
+        .filter((f) => /\.(mp4|m4v|webm|ogv)$/i.test(f.name || ''))
+        .map((f) => ({
+          name: f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '),
+          url: `https://archive.org/download/${encodeURIComponent(id)}/${f.name.split('/').map(encodeURIComponent).join('/')}`,
+        }));
+      return {
+        identifier: id,
+        title: Array.isArray(meta.metadata?.title) ? meta.metadata.title[0] : meta.metadata?.title || id,
+        year: String(meta.metadata?.year || '').slice(0, 4),
+        overview: String(meta.metadata?.description || '').replace(/<[^>]+>/g, ' '),
+        poster: `https://archive.org/services/img/${encodeURIComponent(id)}`,
+        embedUrl: `https://archive.org/embed/${encodeURIComponent(id)}`,
+        videos,
+        subtitles: [],
+      };
+    }
+
+    if (pathname === '/api/downloads') return [];
+    return null;
+  }
+
+  async function fetchSubtitleVtt(subUrl) {
+    const res = await fetch(subUrl);
+    if (!res.ok) throw new Error('Falha ao baixar legenda.');
+    let txt = (await res.text()).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    if (!/^WEBVTT/i.test(txt.trimStart())) {
+      txt = 'WEBVTT\n\n' + txt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2 --> $3.$4');
+    }
+    return txt;
+  }
+
+  window.plasmaCloud = {
+    enabled: true,
+    supabaseUrl: SUPABASE_URL,
+    handleApi: handleCloudApi,
+    fetchSubtitleVtt,
+  };
+})();

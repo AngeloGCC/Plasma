@@ -1,0 +1,14 @@
+{
+  "name": "Plasma",
+  "short_name": "Plasma",
+  "description": "Plataforma pessoal de streaming com contas, sincronização e acervo",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#06060a",
+  "theme_color": "#06060a",
+  "orientation": "any",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

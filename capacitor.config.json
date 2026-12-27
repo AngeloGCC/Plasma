@@ -1,0 +1,8 @@
+{
+  "appId": "com.plasma.streaming",
+  "appName": "Plasma",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https"
+  }
+}

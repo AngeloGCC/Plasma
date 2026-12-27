@@ -1,0 +1,16 @@
+{
+  "name": "plasma",
+  "productName": "Plasma",
+  "version": "2.0.0",
+  "description": "Plasma — Streaming Desktop com Electron e Adblock Anti-Redirecionamento",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "electron43 .",
+    "dev": "electron43 .",
+    "server": "node server.js"
+  },
+  "dependencies": {
+    "@ghostery/adblocker-electron": "^2.20.3"
+  }
+}
