@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=46" />
+  <link rel="stylesheet" href="./styles.css?v=47" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -89,13 +89,6 @@
             </svg>
             <span id="notifBadge" class="notif-badge hidden">0</span>
           </button>
-          <div id="notifPopover" class="track-popover hidden" style="right:0; top:calc(100% + 10px); width:330px;">
-            <div class="track-popover-head">
-              <span class="track-popover-title">🔔 Notificações</span>
-              <button type="button" id="btnMarkAllNotifRead" class="track-foot-btn">Marcar lidas</button>
-            </div>
-            <div id="notifList" class="track-popover-list" style="max-height:320px;"></div>
-          </div>
         </div>
 
         <button id="btnOpenAdmin" class="icon-btn hidden" title="Painel Administrador">
@@ -143,18 +136,9 @@
         <div id="playerEpisodePicker" class="player-ep-picker"></div>
 
         <div class="player-head-actions">
-          <div class="track-menu-wrap" id="serverMenuWrap">
-            <button id="btnServerMenu" class="btn btn-glass btn-sm" title="Trocar servidor (inclui Archive e Repositórios)">
-              <span id="btnServerMenuLabel">Servidores ▾</span>
-            </button>
-            <div id="serverPopover" class="track-popover hidden" style="top:calc(100% + 8px); right:0; width:250px;">
-              <div class="track-popover-head">
-                <span class="track-popover-title">Servidores</span>
-                <button type="button" class="track-back-btn" data-close-popover="serverPopover" aria-label="Fechar">✕</button>
-              </div>
-              <div id="playerServersBar" class="track-popover-list" style="padding:6px 0;"></div>
-            </div>
-          </div>
+          <button id="btnServerMenu" class="btn btn-glass btn-sm" title="Trocar servidor (inclui Archive e Repositórios)">
+            <span id="btnServerMenuLabel">Servidores ▾</span>
+          </button>
           <div class="player-quick-seek">
             <button id="btnSeekBack10" class="btn btn-glass btn-sm" title="Voltar 10s (←)">-10s</button>
             <button id="btnSeekFwd10" class="btn btn-glass btn-sm" title="Avançar 10s (→)">+10s</button>
@@ -768,6 +752,29 @@
     </div>
   </div>
 
+  <!-- Modal: Selecionar Servidor (filho direto do body — nunca corta nem some no mobile!) -->
+  <div id="serverPopover" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="serverPopover"></div>
+    <div class="modal-card modal-small glass-modal" style="max-width:340px; padding:18px;">
+      <button class="modal-close" data-close="serverPopover" aria-label="Fechar">✕</button>
+      <h2 style="margin:0 0 12px; font-size:1.05rem;">⚙ Escolher Servidor</h2>
+      <div id="playerServersBar" class="track-popover-list" style="max-height:60vh; padding:2px 0;"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Notificações (filho direto do body — funciona igual no celular e PC) -->
+  <div id="notifPopover" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="notifPopover"></div>
+    <div class="modal-card modal-small glass-modal" style="max-width:380px; padding:18px;">
+      <button class="modal-close" data-close="notifPopover" aria-label="Fechar">✕</button>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 28px 12px 0;">
+        <h2 style="margin:0; font-size:1.05rem;">🔔 Notificações</h2>
+        <button type="button" id="btnMarkAllNotifRead" class="btn btn-glass btn-sm">Marcar lidas</button>
+      </div>
+      <div id="notifList" class="track-popover-list" style="max-height:58vh;"></div>
+    </div>
+  </div>
+
   <!-- Modal: Baixar Plasma (Android, Apple, Linux, Windows ou Acessar pela Web) -->
   <div id="downloadAppsModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" data-close="downloadAppsModal"></div>
@@ -834,7 +841,7 @@
   <!-- Toast de notificações -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="./cloudAdapter.js?v=46"></script>
-  <script src="./app.js?v=46"></script>
+  <script src="./cloudAdapter.js?v=47"></script>
+  <script src="./app.js?v=47"></script>
 </body>
 </html>

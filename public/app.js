@@ -19,7 +19,7 @@
     { code: 'te', label: 'Telugu', short: 'Telugu' },
   ];
 
-  // Servidores verificados ao vivo (com detecção automática de DNS bloqueado em 4G/5G/Wi-Fi!)
+  // Servidores limpos verificados (sem vidsrc.to/anúncios fake; failover automático em 4G/5G/Wi-Fi)
   const EMBED_SERVERS = [
     {
       id: 'vidsrc',
@@ -29,25 +29,11 @@
       tv: (id, s, e, sub) => `https://vidsrc.sh/embed/tv/${id}/${s}/${e}${sub ? `?ds_lang=${encodeURIComponent(sub)}` : ''}`,
     },
     {
-      id: 'vidsrc2',
-      label: 'Vidsrc 2',
-      origin: 'https://vidsrc.to/',
-      movie: (id) => `https://vidsrc.to/embed/movie/${id}`,
-      tv: (id, s, e) => `https://vidsrc.to/embed/tv/${id}/${s}/${e}`,
-    },
-    {
       id: 'vidfast',
       label: 'Vidfast',
       origin: 'https://vidfast.vc/',
       movie: (id, sub) => `https://vidfast.vc/movie/${id}?autoPlay=true${sub ? `&sub=${encodeURIComponent(sub)}` : ''}`,
       tv: (id, s, e, sub) => `https://vidfast.vc/tv/${id}/${s}/${e}?autoPlay=true${sub ? `&sub=${encodeURIComponent(sub)}` : ''}`,
-    },
-    {
-      id: 'vidlink',
-      label: 'Vidlink',
-      origin: 'https://vidlink.pro/',
-      movie: (id) => `https://vidlink.pro/movie/${id}?autoplay=true`,
-      tv: (id, s, e) => `https://vidlink.pro/tv/${id}/${s}/${e}?autoplay=true`,
     },
     {
       id: 'vidrock',
@@ -62,6 +48,13 @@
       origin: 'https://vidnest.fun/',
       movie: (id) => `https://vidnest.fun/movie/${id}`,
       tv: (id, s, e) => `https://vidnest.fun/tv/${id}/${s}/${e}`,
+    },
+    {
+      id: 'vidlink',
+      label: 'Vidlink',
+      origin: 'https://vidlink.pro/',
+      movie: (id) => `https://vidlink.pro/movie/${id}?autoplay=true`,
+      tv: (id, s, e) => `https://vidlink.pro/tv/${id}/${s}/${e}?autoplay=true`,
     },
     {
       id: 'multiembed',
@@ -799,8 +792,6 @@
   function closeAllTrackPopovers() {
     $('audioPopover')?.classList.add('hidden');
     $('captionsPopover')?.classList.add('hidden');
-    $('serverPopover')?.classList.add('hidden');
-    $('notifPopover')?.classList.add('hidden');
   }
 
   function toggleTrackPopover(id) {
@@ -3498,28 +3489,23 @@
       showAuthGate();
     };
 
-    // Notificações
+    // Notificações (abre como modal centralizado — nunca corta no mobile)
     $('btnNotifications').onclick = (e) => {
       e.stopPropagation();
-      const pop = $('notifPopover');
-      const open = pop.classList.toggle('hidden');
-      if (!open) loadNotifications();
+      openModal('notifPopover');
+      loadNotifications();
     };
     $('btnMarkAllNotifRead').onclick = async () => {
       await api('/api/notifications/read-all', { method: 'POST' });
       loadNotifications();
     };
 
-    // Botão oculto de servidores no player
+    // Seletor de servidores (abre como modal centralizado — sempre visível no celular e PC)
     $('btnServerMenu').onclick = (e) => {
       e.stopPropagation();
-      const pop = $('serverPopover');
-      const willOpen = pop.classList.contains('hidden');
       closeAllTrackPopovers();
-      if (willOpen) {
-        pop.classList.remove('hidden');
-        renderPlayerServers();
-      }
+      renderPlayerServers();
+      openModal('serverPopover');
     };
 
     // Alterar senha de acesso (mín. 6 caracteres)
