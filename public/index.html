@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=51" />
+  <link rel="stylesheet" href="./styles.css?v=53" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -73,12 +73,20 @@
       </div>
 
       <div class="nav-right">
-        <div class="search-box">
+        <button id="btnMobileSearchToggle" type="button" class="icon-btn mobile-only-btn" title="Buscar" aria-label="Buscar">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.3-4.3"></path>
+          </svg>
+        </button>
+
+        <div class="search-box" id="navSearchBox">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="11" cy="11" r="8"></circle>
             <path d="m21 21-4.3-4.3"></path>
           </svg>
           <input id="searchInput" type="search" placeholder='Título, ator, ano ou "exato"... (/)' autocomplete="off" />
+          <button id="btnMobileSearchClose" type="button" class="mobile-search-cancel mobile-only-btn" aria-label="Cancelar busca">Cancelar</button>
         </div>
 
         <div class="notif-wrap">
@@ -133,52 +141,65 @@
           <h2 id="playerTitle">Assistindo</h2>
         </div>
 
-        <div id="playerEpisodePicker" class="player-ep-picker"></div>
-
         <div class="player-head-actions">
           <button id="btnServerMenu" class="btn btn-glass btn-sm" title="Trocar servidor (inclui Archive e Repositórios)">
             <span id="btnServerMenuLabel">Servidores ▾</span>
           </button>
-          <button id="btnPlayerAudio" class="btn btn-glass btn-sm" title="Idioma do Áudio / Dublagem">♫ Áudio</button>
-          <button id="btnPlayerCaptions" class="btn btn-glass btn-sm" title="Legendas (CC)">CC Legendas</button>
-          <div class="player-quick-seek">
-            <button id="btnSeekBack10" class="btn btn-glass btn-sm" title="Voltar 10s (←)">-10s</button>
-            <button id="btnSeekFwd10" class="btn btn-glass btn-sm" title="Avançar 10s (→)">+10s</button>
+          <button id="btnPlayerClose" class="btn btn-danger btn-sm" title="Fechar player (Esc)">✕<span class="hide-xs"> Fechar</span></button>
+        </div>
+      </div>
+
+      <!-- Corpo do Player: no desktop com séries/animes, vídeo à esquerda + episódios à direita -->
+      <div class="player-body-layout">
+        <div class="player-main-col">
+          <!-- Palco do Vídeo -->
+          <div id="playerStage" class="player-stage-box">
+            <div id="playerLoadingBar" class="player-loading-bar hidden"></div>
+            <div id="playerViewport" class="player-viewport"></div>
+
+            <!-- Barra segmentada (Intro / Conteúdo / Outro) + botão Skip flutuante (estilo do print) -->
+            <button id="btnSkipSegment" class="skip-segment-btn hidden" type="button">Skip Intro</button>
+            <div id="segmentedTimeline" class="segmented-timeline hidden">
+              <div class="seg-track" data-seg="intro" style="flex:0.08;" title="Intro"><span class="seg-fill" id="segFillIntro"></span></div>
+              <div class="seg-track" data-seg="main" style="flex:0.84;" title="Conteúdo"><span class="seg-fill" id="segFillMain"></span></div>
+              <div class="seg-track" data-seg="outro" style="flex:0.08;" title="Créditos / Outro"><span class="seg-fill" id="segFillOutro"></span></div>
+            </div>
           </div>
-          <button id="btnPlayerDownload" class="btn btn-glass btn-sm hidden" title="Baixar para assistir offline">↓ Baixar</button>
-          <button id="btnPlayerWatched" class="btn btn-glass btn-sm hidden" title="Marcar como já visto">✓ Visto</button>
-          <button id="btnPlayerWatchlist" class="btn btn-glass btn-sm hidden">+ Lista</button>
-          <button id="btnPlayerClose" class="btn btn-danger btn-sm" title="Fechar player (Esc)">✕ Fechar</button>
+
+          <!-- Barra de controles / episódios logo abaixo do vídeo (confortável para o polegar no celular) -->
+          <div class="player-toolbar-bottom">
+            <div id="playerEpisodePicker" class="player-ep-picker"></div>
+            <div class="player-secondary-actions">
+              <button id="btnPlayerAudio" class="btn btn-glass btn-sm" title="Idioma do Áudio / Dublagem">♫ Áudio</button>
+              <button id="btnPlayerCaptions" class="btn btn-glass btn-sm" title="Legendas (CC)">CC Legendas</button>
+              <div class="player-quick-seek">
+                <button id="btnSeekBack10" class="btn btn-glass btn-sm" title="Voltar 10s (←)">-10s</button>
+                <button id="btnSeekFwd10" class="btn btn-glass btn-sm" title="Avançar 10s (→)">+10s</button>
+              </div>
+              <button id="btnPlayerDownload" class="btn btn-glass btn-sm hidden" title="Baixar para assistir offline">↓ Baixar</button>
+              <button id="btnPlayerWatched" class="btn btn-glass btn-sm hidden" title="Marcar como já visto">✓ Visto</button>
+              <button id="btnPlayerWatchlist" class="btn btn-glass btn-sm hidden">+ Lista</button>
+            </div>
+            <span class="player-shortcuts-hint" aria-hidden="true">
+              <kbd>←</kbd><kbd>→</kbd> 10s · <kbd>F</kbd> Tela cheia · <kbd>Esc</kbd> Fechar
+            </span>
+          </div>
+
+          <!-- Dica discreta para quem está no navegador comum (oculta no App Android v2.7 e no Electron Desktop) -->
+          <div id="browserShieldTip" class="browser-shield-tip hidden">
+            <span>🛡 Usando pelo navegador? Para <strong>zero redirecionamentos e zero anúncios</strong>, use o App Plasma ou DNS <code>family.adguard-dns.com</code>.</span>
+            <button type="button" id="btnBrowserTipApps" class="btn btn-glass btn-sm">📲 Baixar App</button>
+          </div>
         </div>
-      </div>
 
-      <!-- Palco do Vídeo -->
-      <div id="playerStage" class="player-stage-box">
-        <div id="playerLoadingBar" class="player-loading-bar hidden"></div>
-        <div id="playerViewport" class="player-viewport"></div>
-
-        <!-- Barra segmentada (Intro / Conteúdo / Outro) + botão Skip flutuante (estilo do print) -->
-        <button id="btnSkipSegment" class="skip-segment-btn hidden" type="button">Skip Intro</button>
-        <div id="segmentedTimeline" class="segmented-timeline hidden">
-          <div class="seg-track" data-seg="intro" style="flex:0.08;" title="Intro"><span class="seg-fill" id="segFillIntro"></span></div>
-          <div class="seg-track" data-seg="main" style="flex:0.84;" title="Conteúdo"><span class="seg-fill" id="segFillMain"></span></div>
-          <div class="seg-track" data-seg="outro" style="flex:0.08;" title="Créditos / Outro"><span class="seg-fill" id="segFillOutro"></span></div>
+        <!-- Lista de Episódios / Partes (barra lateral no desktop >= 1200px) -->
+        <div id="playerEpisodesDrawer" class="ep-drawer hidden">
+          <div class="ep-drawer-head">
+            <strong id="epDrawerHeading">Episódios</strong>
+            <button id="btnToggleEpDrawer" class="btn btn-glass btn-sm">Ocultar lista</button>
+          </div>
+          <div id="playerEpisodesList" class="ep-drawer-grid"></div>
         </div>
-      </div>
-
-      <!-- Dica discreta para quem está no navegador comum (oculta no App Android v2.7 e no Electron Desktop) -->
-      <div id="browserShieldTip" class="browser-shield-tip hidden">
-        <span>🛡 Usando pelo navegador? Para <strong>zero redirecionamentos e zero anúncios</strong>, use o App Plasma ou DNS <code>family.adguard-dns.com</code>.</span>
-        <button type="button" id="btnBrowserTipApps" class="btn btn-glass btn-sm">📲 Baixar App</button>
-      </div>
-
-      <!-- Lista de Episódios / Partes -->
-      <div id="playerEpisodesDrawer" class="ep-drawer hidden">
-        <div class="ep-drawer-head">
-          <strong id="epDrawerHeading">Episódios</strong>
-          <button id="btnToggleEpDrawer" class="btn btn-glass btn-sm">Ocultar lista</button>
-        </div>
-        <div id="playerEpisodesList" class="ep-drawer-grid"></div>
       </div>
 
       <!-- Informações da Mídia abaixo do Player (Sinopse, Elenco, Estrelas, Gêneros, Direção) -->
@@ -191,12 +212,25 @@
     <!-- Catálogo Completo Paginado (Filmes / Séries / Animes) -->
     <section id="discoverSection" class="discover-section hidden">
       <div class="discover-header glass-panel">
+        <div class="mobile-catalog-tabs" role="tablist" aria-label="Tipo de catálogo">
+          <button type="button" class="mobile-cat-tab" data-section="movies">Filmes</button>
+          <button type="button" class="mobile-cat-tab" data-section="series">Séries</button>
+          <button type="button" class="mobile-cat-tab" data-section="anime">Animes</button>
+        </div>
         <div class="discover-header-top">
           <div>
             <h2 id="discoverTitle">Filmes</h2>
             <span id="discoverCount" class="muted small"></span>
           </div>
-          <div class="discover-sort-wrap">
+          <button type="button" id="btnToggleDiscoverFilters" class="btn btn-glass btn-sm mobile-only-btn btn-mobile-filters" aria-expanded="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="4" y1="6" x2="20" y2="6"></line>
+              <line x1="7" y1="12" x2="17" y2="12"></line>
+              <line x1="10" y1="18" x2="14" y2="18"></line>
+            </svg>
+            Filtros
+          </button>
+          <div id="discoverSortWrap" class="discover-sort-wrap">
             <select id="discoverLangSelect" class="discover-sort-select" title="Idioma original">
               <option value="">Todos idiomas</option>
               <option value="pt">Português</option>
@@ -361,30 +395,37 @@
         </div>
 
         <div class="search-filters-bar">
-          <div class="search-filter-chips" id="searchScopeChips">
-            <button type="button" class="chip active" data-search-scope="all">Tudo</button>
-            <button type="button" class="chip" data-search-scope="title">Títulos</button>
-            <button type="button" class="chip" data-search-scope="person">Ator / Diretor</button>
+          <div class="search-filters-top-row">
+            <div class="search-filter-chips" id="searchScopeChips">
+              <button type="button" class="chip active" data-search-scope="all">Tudo</button>
+              <button type="button" class="chip" data-search-scope="title">Títulos</button>
+              <button type="button" class="chip" data-search-scope="person">Ator / Diretor</button>
+            </div>
+            <button type="button" id="btnToggleSearchFilters" class="btn btn-glass btn-sm mobile-only-btn btn-mobile-filters" aria-expanded="false">
+              Filtros
+            </button>
           </div>
 
-          <select id="searchMediaSelect" class="discover-sort-select" title="Tipo de mídia">
-            <option value="all">Todos os tipos</option>
-            <option value="movie">Filmes</option>
-            <option value="tv">Séries</option>
-            <option value="anime">Animes</option>
-          </select>
+          <div id="searchFiltersExtra" class="search-filters-extra">
+            <select id="searchMediaSelect" class="discover-sort-select" title="Tipo de mídia">
+              <option value="all">Todos os tipos</option>
+              <option value="movie">Filmes</option>
+              <option value="tv">Séries</option>
+              <option value="anime">Animes</option>
+            </select>
 
-          <input id="searchYearInput" type="number" min="1888" max="2035" placeholder="Ano" class="search-mini-input" />
+            <input id="searchYearInput" type="number" min="1888" max="2035" placeholder="Ano" class="search-mini-input" />
 
-          <select id="searchMinRating" class="discover-sort-select" title="Nota mínima">
-            <option value="0">Qualquer nota</option>
-            <option value="6">★ 6+</option>
-            <option value="7">★ 7+</option>
-            <option value="8">★ 8+</option>
-          </select>
+            <select id="searchMinRating" class="discover-sort-select" title="Nota mínima">
+              <option value="0">Qualquer nota</option>
+              <option value="6">★ 6+</option>
+              <option value="7">★ 7+</option>
+              <option value="8">★ 8+</option>
+            </select>
 
-          <span id="searchExactBadge" class="pill-tag pill-accent hidden">Busca exata ativa</span>
-          <span class="muted small" style="margin-left:auto;">Dica: use <code>"aspas"</code> para busca exata</span>
+            <span id="searchExactBadge" class="pill-tag pill-accent hidden">Busca exata ativa</span>
+            <span class="muted small search-hint-desktop" style="margin-left:auto;">Dica: use <code>"aspas"</code> para busca exata</span>
+          </div>
         </div>
       </div>
 
@@ -417,140 +458,192 @@
     <section id="onlineRowsSection" class="online-rows"></section>
   </main>
 
-  <!-- Modal: Configurações (Tema, TMDB e Adblock) -->
+  <!-- Modal: Configurações (Sidebar com abas no desktop, pills roláveis no mobile) -->
   <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" data-close="settingsModal"></div>
-    <div class="modal-card modal-form glass-modal">
+    <div class="modal-card settings-modal-card glass-modal">
       <button class="modal-close" data-close="settingsModal" aria-label="Fechar">✕</button>
-      <h2>Configurações do Plasma</h2>
+      <div class="settings-shell">
+        <aside class="settings-sidebar">
+          <h2 class="settings-sidebar-title">Configurações</h2>
+          <nav class="settings-tabs" id="settingsTabs" aria-label="Seções de configurações">
+            <button type="button" class="settings-tab active" data-settings-tab="appearance">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 0 0 18 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a4 4 0 0 0 0-8"></path></svg>
+              <span>Aparência</span>
+            </button>
+            <button type="button" class="settings-tab" data-settings-tab="tmdb">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"></rect><path d="M7 4v16M17 4v16M2 12h20"></path></svg>
+              <span>Catálogo TMDB</span>
+            </button>
+            <button type="button" class="settings-tab" data-settings-tab="profiles">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+              <span>Perfis</span>
+            </button>
+            <button type="button" class="settings-tab" data-settings-tab="subtitles">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><path d="M6 15h4M14 15h4M6 11h12"></path></svg>
+              <span>Legendas</span>
+            </button>
+            <button type="button" class="settings-tab" data-settings-tab="account">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
+              <span>Conta &amp; Senha</span>
+            </button>
+            <button type="button" class="settings-tab" data-settings-tab="hidden">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 20C5 20 1 12 1 12a21.77 21.77 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a21.85 21.85 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+              <span>Ocultos</span>
+            </button>
+            <button type="button" class="settings-tab" data-settings-tab="adblock">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+              <span>Escudo &amp; Apps</span>
+            </button>
+          </nav>
+        </aside>
 
-      <div class="settings-block" style="margin-top:0;">
-        <h3>Tema e Cor de Destaque</h3>
-        <div class="accent-picker" id="accentPicker">
-          <button type="button" class="accent-swatch" data-accent-val="plasma">
-            <span class="swatch-dot" style="background:linear-gradient(135deg,#a855f7,#38bdf8)"></span> Plasma
-          </button>
-          <button type="button" class="accent-swatch" data-accent-val="void">
-            <span class="swatch-dot" style="background:#f4f4f8"></span> Void
-          </button>
-          <button type="button" class="accent-swatch" data-accent-val="cyan">
-            <span class="swatch-dot" style="background:#06b6d4"></span> Cyan
-          </button>
-          <button type="button" class="accent-swatch" data-accent-val="sakura">
-            <span class="swatch-dot" style="background:#ec4899"></span> Sakura
-          </button>
-          <button type="button" class="accent-swatch" data-accent-val="crimson">
-            <span class="swatch-dot" style="background:#f43f5e"></span> Crimson
-          </button>
-          <button type="button" class="accent-swatch" data-accent-val="amber">
-            <span class="swatch-dot" style="background:#f59e0b"></span> Amber
-          </button>
-        </div>
-      </div>
-
-      <div class="settings-block">
-        <h3>Chave API do TMDB (Catálogo Online)</h3>
-        <p class="muted small">
-          Usada para carregar filmes, séries, animes, capas, elenco e sinopses em português.
-          <span id="tmdbStatusText"></span>
-        </p>
-        <div class="inline-action" style="margin-top:8px;">
-          <input id="tmdbKeyInput" type="text" placeholder="Cole sua chave API v3 do TMDB" />
-          <button type="button" id="btnSaveTmdb" class="btn btn-accent btn-sm">Salvar TMDB</button>
-        </div>
-      </div>
-
-      <div class="settings-block">
-        <h3>👥 Perfis da Conta (Master)</h3>
-        <div id="settingsProfilesInfo" class="muted small" style="margin-bottom:10px;"></div>
-        <div id="settingsProfilesList" class="repos-list"></div>
-        <div class="settings-actions">
-          <button type="button" id="btnSettingsAddProfile" class="btn btn-accent btn-sm">+ Criar novo perfil</button>
-        </div>
-      </div>
-
-      <div class="settings-block">
-        <h3>CC Personalização de Legendas</h3>
-        <div id="subPreviewBox" class="sub-preview-box">
-          <span id="subPreviewText">Exemplo de legenda personalizada no Plasma</span>
-        </div>
-        <div class="acervo-two-col" style="margin-top:10px;">
-          <label>
-            <span>Tamanho (<strong id="subSizeVal">1.05x</strong>)</span>
-            <input id="subSizeRange" type="range" min="0.8" max="2.0" step="0.05" value="1.05" />
-          </label>
-          <label>
-            <span>Fonte</span>
-            <select id="subFontSelect">
-              <option value="Inter, -apple-system, sans-serif">Padrão (Sans)</option>
-              <option value="Georgia, serif">Serifa</option>
-              <option value="monospace">Monoespaçada</option>
-              <option value="Arial, sans-serif">Arial</option>
-            </select>
-          </label>
-        </div>
-        <div class="acervo-two-col" style="margin-top:10px;">
-          <label>
-            <span>Cor do texto</span>
-            <input id="subColorInput" type="color" value="#ffffff" />
-          </label>
-          <label>
-            <span>Opacidade do texto (<strong id="subTextOpVal">100%</strong>)</span>
-            <input id="subTextOpRange" type="range" min="0.3" max="1" step="0.05" value="1" />
-          </label>
-        </div>
-        <div class="acervo-two-col" style="margin-top:10px;">
-          <label>
-            <span>Cor do fundo</span>
-            <input id="subBgColorInput" type="color" value="#000000" />
-          </label>
-          <label>
-            <span>Opacidade do fundo (<strong id="subBgOpVal">72%</strong>)</span>
-            <input id="subBgOpRange" type="range" min="0" max="1" step="0.05" value="0.72" />
-          </label>
-        </div>
-        <div class="settings-actions">
-          <button type="button" id="btnSaveSubPrefs" class="btn btn-accent btn-sm">Salvar estilo das legendas</button>
-          <label class="muted small" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; margin-left:auto;">
-            <input id="prefAutoNextEp" type="checkbox" checked /> Reprodução contínua
-          </label>
-        </div>
-      </div>
-
-      <div class="settings-block">
-        <h3>🔑 Alterar Senha de Acesso</h3>
-        <form id="changePasswordForm" class="inline-action" style="margin-top:8px;">
-          <input id="newAccessPassInput" type="password" minlength="6" maxlength="128" placeholder="Nova senha (mín. 6 caracteres)" required />
-          <button type="submit" class="btn btn-accent btn-sm">Alterar senha</button>
-        </form>
-      </div>
-
-      <div class="settings-block">
-        <h3>💬 Enviar Sugestão para o Administrador</h3>
-        <form id="suggestionForm" class="form-stack">
-          <textarea id="suggestionInput" rows="3" placeholder="Sugira filmes, melhorias ou reporte algum bug..." style="width:100%;background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:10px;padding:10px;"></textarea>
-          <div class="settings-actions" style="margin-top:0;">
-            <button type="submit" class="btn btn-accent btn-sm">Enviar sugestão</button>
-            <button type="button" id="btnLogout" class="btn btn-danger btn-sm" style="margin-left:auto;">Sair da conta</button>
+        <div class="settings-content">
+          <div class="settings-pane" data-settings-pane="appearance">
+            <div class="settings-block" style="margin-top:0; border-top:none; padding-top:0;">
+              <h3>Tema e Cor de Destaque</h3>
+              <p class="muted small" style="margin:0 0 12px;">Escolha o destaque visual aplicado aos botões, indicadores e brilho ambiente.</p>
+              <div class="accent-picker" id="accentPicker">
+                <button type="button" class="accent-swatch" data-accent-val="plasma">
+                  <span class="swatch-dot" style="background:linear-gradient(135deg,#a855f7,#38bdf8)"></span> Plasma
+                </button>
+                <button type="button" class="accent-swatch" data-accent-val="void">
+                  <span class="swatch-dot" style="background:#f4f4f8"></span> Void
+                </button>
+                <button type="button" class="accent-swatch" data-accent-val="cyan">
+                  <span class="swatch-dot" style="background:#06b6d4"></span> Cyan
+                </button>
+                <button type="button" class="accent-swatch" data-accent-val="sakura">
+                  <span class="swatch-dot" style="background:#ec4899"></span> Sakura
+                </button>
+                <button type="button" class="accent-swatch" data-accent-val="crimson">
+                  <span class="swatch-dot" style="background:#f43f5e"></span> Crimson
+                </button>
+                <button type="button" class="accent-swatch" data-accent-val="amber">
+                  <span class="swatch-dot" style="background:#f59e0b"></span> Amber
+                </button>
+              </div>
+            </div>
           </div>
-        </form>
-      </div>
 
-      <div class="settings-block">
-        <h3>🙈 Títulos Ocultos deste Perfil</h3>
-        <div id="hiddenTitlesList" class="repos-list"></div>
-      </div>
+          <div class="settings-pane hidden" data-settings-pane="tmdb">
+            <div class="settings-block" style="margin-top:0; border-top:none; padding-top:0;">
+              <h3>Chave API do TMDB (Catálogo Online)</h3>
+              <p class="muted small">
+                Usada para carregar filmes, séries, animes, capas, elenco e sinopses em português.
+                <span id="tmdbStatusText"></span>
+              </p>
+              <div class="inline-action" style="margin-top:10px;">
+                <input id="tmdbKeyInput" type="text" placeholder="Cole sua chave API v3 do TMDB" />
+                <button type="button" id="btnSaveTmdb" class="btn btn-accent btn-sm">Salvar TMDB</button>
+              </div>
+            </div>
+          </div>
 
-      <div class="settings-block">
-        <h3>🛡 Motor Adblock &amp; Anti-Redirecionamento</h3>
-        <div id="settingsAdblockInfo" class="info-banner">
-          Carregando status do bloqueador...
-        </div>
-        <div class="settings-actions">
-          <button type="button" id="btnSettingsToggleAdblock" class="btn btn-glass btn-sm">Alternar uBlock</button>
-          <button type="button" id="btnResetAdblockCount" class="btn btn-glass btn-sm">Zerar contadores</button>
-          <button type="button" id="btnClearPlayerCache" class="btn btn-glass btn-sm">Limpar cache/cookies do Player</button>
-          <button type="button" id="btnOpenDownloadsSettings" class="btn btn-accent btn-sm">📲 Baixar em outros dispositivos</button>
+          <div class="settings-pane hidden" data-settings-pane="profiles">
+            <div class="settings-block" style="margin-top:0; border-top:none; padding-top:0;">
+              <h3>Perfis da Conta (Master)</h3>
+              <div id="settingsProfilesInfo" class="muted small" style="margin-bottom:10px;"></div>
+              <div id="settingsProfilesList" class="repos-list"></div>
+              <div class="settings-actions">
+                <button type="button" id="btnSettingsAddProfile" class="btn btn-accent btn-sm">+ Criar novo perfil</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="subtitles">
+            <div class="settings-block" style="margin-top:0; border-top:none; padding-top:0;">
+              <h3>Personalização de Legendas (CC)</h3>
+              <div id="subPreviewBox" class="sub-preview-box">
+                <span id="subPreviewText">Exemplo de legenda personalizada no Plasma</span>
+              </div>
+              <div class="acervo-two-col" style="margin-top:12px;">
+                <label>
+                  <span>Tamanho (<strong id="subSizeVal">1.05x</strong>)</span>
+                  <input id="subSizeRange" type="range" min="0.8" max="2.0" step="0.05" value="1.05" />
+                </label>
+                <label>
+                  <span>Fonte</span>
+                  <select id="subFontSelect">
+                    <option value="Inter, -apple-system, sans-serif">Padrão (Sans)</option>
+                    <option value="Georgia, serif">Serifa</option>
+                    <option value="monospace">Monoespaçada</option>
+                    <option value="Arial, sans-serif">Arial</option>
+                  </select>
+                </label>
+              </div>
+              <div class="acervo-two-col" style="margin-top:10px;">
+                <label>
+                  <span>Cor do texto</span>
+                  <input id="subColorInput" type="color" value="#ffffff" />
+                </label>
+                <label>
+                  <span>Opacidade do texto (<strong id="subTextOpVal">100%</strong>)</span>
+                  <input id="subTextOpRange" type="range" min="0.3" max="1" step="0.05" value="1" />
+                </label>
+              </div>
+              <div class="acervo-two-col" style="margin-top:10px;">
+                <label>
+                  <span>Cor do fundo</span>
+                  <input id="subBgColorInput" type="color" value="#000000" />
+                </label>
+                <label>
+                  <span>Opacidade do fundo (<strong id="subBgOpVal">72%</strong>)</span>
+                  <input id="subBgOpRange" type="range" min="0" max="1" step="0.05" value="0.72" />
+                </label>
+              </div>
+              <div class="settings-actions">
+                <button type="button" id="btnSaveSubPrefs" class="btn btn-accent btn-sm">Salvar estilo das legendas</button>
+                <label class="muted small" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; margin-left:auto;">
+                  <input id="prefAutoNextEp" type="checkbox" checked /> Reprodução contínua
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="account">
+            <div class="settings-block" style="margin-top:0; border-top:none; padding-top:0;">
+              <h3>Alterar Senha de Acesso</h3>
+              <form id="changePasswordForm" class="inline-action" style="margin-top:8px;">
+                <input id="newAccessPassInput" type="password" minlength="6" maxlength="128" placeholder="Nova senha (mín. 6 caracteres)" required />
+                <button type="submit" class="btn btn-accent btn-sm">Alterar senha</button>
+              </form>
+            </div>
+
+            <div class="settings-block">
+              <h3>Enviar Sugestão para o Administrador</h3>
+              <form id="suggestionForm" class="form-stack">
+                <textarea id="suggestionInput" rows="3" placeholder="Sugira filmes, melhorias ou reporte algum bug..." style="width:100%;background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:10px;padding:10px;"></textarea>
+                <div class="settings-actions" style="margin-top:0;">
+                  <button type="submit" class="btn btn-accent btn-sm">Enviar sugestão</button>
+                  <button type="button" id="btnLogout" class="btn btn-danger btn-sm" style="margin-left:auto;">Sair da conta</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="hidden">
+            <div class="settings-block" style="margin-top:0; border-top:none; padding-top:0;">
+              <h3>Títulos Ocultos deste Perfil</h3>
+              <p class="muted small" style="margin:0 0 10px;">Gerencie os filmes e séries que você ocultou da página inicial deste perfil.</p>
+              <div id="hiddenTitlesList" class="repos-list"></div>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="adblock">
+            <div class="settings-block" style="margin-top:0; border-top:none; padding-top:0;">
+              <h3>Motor Adblock &amp; Anti-Redirecionamento</h3>
+              <div id="settingsAdblockInfo" class="info-banner">
+                Carregando status do bloqueador...
+              </div>
+              <div class="settings-actions">
+                <button type="button" id="btnSettingsToggleAdblock" class="btn btn-glass btn-sm">Alternar uBlock</button>
+                <button type="button" id="btnResetAdblockCount" class="btn btn-glass btn-sm">Zerar contadores</button>
+                <button type="button" id="btnClearPlayerCache" class="btn btn-glass btn-sm">Limpar cache/cookies do Player</button>
+                <button type="button" id="btnOpenDownloadsSettings" class="btn btn-accent btn-sm">Baixar em outros dispositivos</button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -805,7 +898,7 @@
           <div class="dl-app-icon">🤖</div>
           <h3>Android</h3>
           <p class="muted small">APK nativo com tela cheia, escudo anti-pornô/anúncios e atualização automática (OTA).</p>
-          <a class="btn btn-accent btn-sm dl-app-btn" href="./Plasma-Android.apk" download="Plasma-Android.apk">↓ Baixar APK (v2.7)</a>
+          <a class="btn btn-accent btn-sm dl-app-btn" href="./Plasma-Android.apk" download="Plasma-Android.apk">↓ Baixar APK (v2.7.1)</a>
         </div>
 
         <div class="dl-app-card">
@@ -843,20 +936,71 @@
     </div>
   </div>
 
-  <!-- Barra de navegação inferior nativa para Android & iPhone -->
-  <nav id="mobileBottomNav" class="mobile-bottom-nav">
-    <button type="button" class="mnav-btn active" data-section="all"><span>🏠</span><small>Início</small></button>
-    <button type="button" class="mnav-btn" data-section="movies"><span>🎬</span><small>Filmes</small></button>
-    <button type="button" class="mnav-btn" data-section="series"><span>📺</span><small>Séries</small></button>
-    <button type="button" class="mnav-btn" data-section="anime"><span>🌸</span><small>Animes</small></button>
-    <button type="button" class="mnav-btn" data-section="watchlist"><span>⭐</span><small>Listas</small></button>
-    <button type="button" class="mnav-btn" data-section="acervo"><span>📚</span><small>Acervo</small></button>
+  <!-- Bottom Sheet de Ações Rápidas do Card (Mobile / Touch) -->
+  <div id="cardActionSheet" class="modal hidden" role="dialog" aria-modal="true" aria-label="Ações do título">
+    <div class="modal-backdrop" data-close="cardActionSheet"></div>
+    <div class="modal-card modal-small glass-modal card-sheet-card">
+      <button class="modal-close" data-close="cardActionSheet" aria-label="Fechar">✕</button>
+      <div id="cardActionSheetContent"></div>
+    </div>
+  </div>
+
+  <!-- Barra de navegação inferior nativa para Android & iPhone (5 abas com ícones SVG) -->
+  <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="Navegação principal">
+    <button type="button" class="mnav-btn active" data-section="all" data-match="all">
+      <span class="mnav-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 10.5 12 3l9 7.5"></path>
+          <path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"></path>
+        </svg>
+      </span>
+      <small>Início</small>
+    </button>
+    <button type="button" class="mnav-btn" data-section="movies" data-match="movies,series">
+      <span class="mnav-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
+          <line x1="7" y1="4" x2="7" y2="20"></line>
+          <line x1="17" y1="4" x2="17" y2="20"></line>
+          <line x1="3" y1="9" x2="7" y2="9"></line>
+          <line x1="3" y1="15" x2="7" y2="15"></line>
+          <line x1="17" y1="9" x2="21" y2="9"></line>
+          <line x1="17" y1="15" x2="21" y2="15"></line>
+        </svg>
+      </span>
+      <small>Catálogo</small>
+    </button>
+    <button type="button" class="mnav-btn" data-section="anime" data-match="anime">
+      <span class="mnav-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l2.2 5.4L20 10l-4.4 3.7L17 19.5 12 16.4 7 19.5l1.4-5.8L4 10l5.8-1.6z"></path>
+        </svg>
+      </span>
+      <small>Animes</small>
+    </button>
+    <button type="button" class="mnav-btn" data-section="watchlist" data-match="watchlist">
+      <span class="mnav-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+        </svg>
+      </span>
+      <small>Listas</small>
+    </button>
+    <button type="button" class="mnav-btn" data-section="acervo" data-match="acervo">
+      <span class="mnav-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
+      </span>
+      <small>Acervo</small>
+    </button>
   </nav>
 
   <!-- Toast de notificações -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="./cloudAdapter.js?v=51"></script>
-  <script src="./app.js?v=51"></script>
+  <script src="./cloudAdapter.js?v=53"></script>
+  <script src="./app.js?v=53"></script>
 </body>
 </html>

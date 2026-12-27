@@ -142,6 +142,7 @@ import android.os.Bundle;
 import android.os.Message;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -170,9 +171,20 @@ public class MainActivity extends BridgeActivity {
 
     // Bloqueio instantâneo desde o milissegundo 0 (redes adultas, pornografia, popunders, apostas, golpes SMS e redirecionadores)
     private static final Pattern INSTANT_SHIELD_RE = Pattern.compile(
-        "(yourbestplace\\.top|pulsevideo|\\/click[/?]|popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclck|onclickmega|clickfuse|clickadu|clksite|adsco|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\\.com|tigrinho|cassino|casino|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|popunder|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)",
+        "(yourbestplace\\.top|pulsevideo|\\/click\\?.*(?:zone|aff|subid|offer|clickid|campaign)|popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclck|onclickmega|clickfuse|clickadu|clksite|adsco|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\\.com|tigrinho|cassino|casino|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|popunder|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)",
         Pattern.CASE_INSENSITIVE
     );
+
+    private static class PlasmaAppBridge {
+        @JavascriptInterface
+        public boolean isNativeApp() {
+            return true;
+        }
+        @JavascriptInterface
+        public String getVersion() {
+            return "2.7.1";
+        }
+    }
 
     private View customFullscreenView = null;
     private WebChromeClient.CustomViewCallback customFullscreenCallback = null;
@@ -227,7 +239,8 @@ public class MainActivity extends BridgeActivity {
             ws.setSupportMultipleWindows(true);
             ws.setJavaScriptCanOpenWindowsAutomatically(false);
             ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-            ws.setUserAgentString(ws.getUserAgentString() + " PlasmaAndroidApp/2.7");
+            // Mantém o User-Agent 100% puro do Chrome Mobile (evita rejeição em players) e expõe flag nativa via JS Bridge
+            wv.addJavascriptInterface(new PlasmaAppBridge(), "PlasmaAndroidApp");
 
             // Escudo nativo blindado: usa getBridge().setWebViewClient para Capacitor nunca sobrescrever
             getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
@@ -426,8 +439,8 @@ EOF
 
 # Incrementa versionCode para permitir atualizar por cima do APK antigo sem desinstalar
 if [ -f "$MOBILE_DIR/android/app/build.gradle" ]; then
-  sed -i 's/versionCode [0-9]\+/versionCode 3/' "$MOBILE_DIR/android/app/build.gradle"
-  sed -i 's/versionName "[^"]*"/versionName "2.7.0"/' "$MOBILE_DIR/android/app/build.gradle"
+  sed -i 's/versionCode [0-9]\+/versionCode 4/' "$MOBILE_DIR/android/app/build.gradle"
+  sed -i 's/versionName "[^"]*"/versionName "2.7.1"/' "$MOBILE_DIR/android/app/build.gradle"
 fi
 
 printf "sdk.dir=%s\n" "$SDK_DIR" > "$MOBILE_DIR/android/local.properties"
