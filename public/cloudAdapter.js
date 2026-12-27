@@ -915,19 +915,28 @@
       const today = new Date().toISOString().slice(0, 10);
       const map = {
         trending: [`trending/all/week?page=${page}`, 'movie'],
-        movies: [`discover/movie?sort_by=popularity.desc&page=${page}`, 'movie'],
-        series: [`discover/tv?sort_by=popularity.desc&page=${page}`, 'tv'],
-        anime: [`discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc&page=${page}`, 'tv'],
+        movies: [`discover/movie?sort_by=popularity.desc&primary_release_date.lte=${today}&vote_count.gte=40&page=${page}`, 'movie'],
+        series: [`discover/tv?sort_by=popularity.desc&first_air_date.lte=${today}&without_genres=10767,10763,10766&vote_count.gte=40&page=${page}`, 'tv'],
+        anime: [`discover/tv?with_genres=16&with_original_language=ja&first_air_date.lte=${today}&sort_by=popularity.desc&page=${page}`, 'tv'],
         airing: [`discover/tv?with_genres=16&with_original_language=ja&air_date.lte=${today}&sort_by=popularity.desc&page=${page}`, 'tv'],
         toprated: [`movie/top_rated?page=${page}`, 'movie'],
-        action: [`discover/movie?with_genres=28&sort_by=popularity.desc&page=${page}`, 'movie'],
-        scifi: [`discover/movie?with_genres=878&sort_by=popularity.desc&page=${page}`, 'movie'],
+        action: [`discover/movie?with_genres=28&primary_release_date.lte=${today}&vote_count.gte=40&sort_by=popularity.desc&page=${page}`, 'movie'],
+        scifi: [`discover/movie?with_genres=878&primary_release_date.lte=${today}&vote_count.gte=40&sort_by=popularity.desc&page=${page}`, 'movie'],
       };
       const [ep, fb] = map[kind] || map.trending;
       const d = await fetchTmdb(ep);
       return {
         results: (d.results || [])
-          .filter((r) => !r.adult && r.media_type !== 'person' && (r.poster_path || r.backdrop_path) && !isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`))
+          .filter((r) => {
+            if (r.adult || r.media_type === 'person' || (!r.poster_path && !r.backdrop_path)) return false;
+            if (isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`)) return false;
+            // Remove talk shows/noticiários diários e títulos futuros não lançados da página inicial
+            const gids = Array.isArray(r.genre_ids) ? r.genre_ids : [];
+            if (gids.includes(10767) || gids.includes(10763)) return false;
+            const rd = String(r.release_date || r.first_air_date || '');
+            if (rd && rd > today) return false;
+            return true;
+          })
           .slice(0, 20)
           .map((r) => mapTmdbItem(r, fb)),
         hasKey: true,
@@ -979,20 +988,64 @@
       let endpoint = `${mediaEp}?${p.toString()}`;
       if (category === 'movies') {
         const MG = { action: '28', adventure: '12', animation: '16', comedy: '35', crime: '80', documentary: '99', drama: '18', family: '10751', fantasy: '14', history: '36', horror: '27', music: '10402', mystery: '9648', romance: '10749', scifi: '878', thriller: '53', war: '10752', western: '37' };
-        if (sub === 'trending') endpoint = `trending/movie/week?page=${page}`;
-        else if (sub === 'now_playing') { p.set('primary_release_date.gte', sixMonthsAgo); p.set('primary_release_date.lte', today); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (sub === 'top_rated') { p.set('sort_by', 'vote_average.desc'); p.set('vote_count.gte', '400'); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (sub === 'classic') { p.set('primary_release_date.lte', '1999-12-31'); p.set('vote_count.gte', '200'); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (sub === 'br') { p.set('with_original_language', 'pt'); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (MG[sub]) { p.set('with_genres', MG[sub]); endpoint = `${mediaEp}?${p.toString()}`; }
+        if (sub === 'upcoming') {
+          p.set('primary_release_date.gte', today);
+          p.set('sort_by', 'popularity.desc');
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'trending') {
+          endpoint = `trending/movie/week?page=${page}`;
+        } else if (sub === 'now_playing') {
+          p.set('primary_release_date.gte', sixMonthsAgo);
+          p.set('primary_release_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'top_rated') {
+          p.set('sort_by', 'vote_average.desc');
+          p.set('vote_count.gte', '400');
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'classic') {
+          p.set('primary_release_date.lte', '1999-12-31');
+          p.set('vote_count.gte', '200');
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'br') {
+          p.set('with_original_language', 'pt');
+          p.set('primary_release_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else {
+          p.set('primary_release_date.lte', today);
+          if (MG[sub]) p.set('with_genres', MG[sub]);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        }
       } else if (category === 'series') {
         const TG = { action_adventure: '10759', animation: '16', comedy: '35', crime: '80', documentary: '99', drama: '18', family: '10751', kids: '10762', mystery: '9648', reality: '10764', scifi_fantasy: '10765', war_politics: '10768', western: '37' };
-        if (sub === 'trending') endpoint = `trending/tv/week?page=${page}`;
-        else if (sub === 'on_the_air') { p.set('air_date.gte', sixMonthsAgo); p.set('air_date.lte', today); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (sub === 'top_rated') { p.set('sort_by', 'vote_average.desc'); p.set('vote_count.gte', '250'); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (sub === 'kdrama') { p.set('with_original_language', 'ko'); p.set('without_genres', '16'); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (sub === 'br') { p.set('with_original_language', 'pt'); endpoint = `${mediaEp}?${p.toString()}`; }
-        else if (TG[sub]) { p.set('with_genres', TG[sub]); endpoint = `${mediaEp}?${p.toString()}`; }
+        if (sub !== 'reality' && !p.has('without_genres')) p.set('without_genres', '10767,10763,10766');
+        if (sub === 'upcoming') {
+          p.set('first_air_date.gte', today);
+          p.set('sort_by', 'popularity.desc');
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'trending') {
+          endpoint = `trending/tv/week?page=${page}`;
+        } else if (sub === 'on_the_air') {
+          p.set('air_date.gte', sixMonthsAgo);
+          p.set('air_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'top_rated') {
+          p.set('sort_by', 'vote_average.desc');
+          p.set('vote_count.gte', '250');
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'kdrama') {
+          p.set('with_original_language', 'ko');
+          p.set('without_genres', '16,10767,10763');
+          p.set('first_air_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'br') {
+          p.set('with_original_language', 'pt');
+          p.set('first_air_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else {
+          p.set('first_air_date.lte', today);
+          if (TG[sub]) p.set('with_genres', TG[sub]);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        }
       } else if (category === 'anime') {
         p.set('with_original_language', 'ja');
         const AG = { action: '16,10759', scifi_fantasy: '16,10765', comedy: '16,35', drama: '16,18', mystery: '16,9648', crime: '16,80', family: '16,10751', kids: '16,10762', war: '16,10768' };

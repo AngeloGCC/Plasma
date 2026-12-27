@@ -317,6 +317,9 @@ public class MainActivity extends BridgeActivity {
         if (host == null || host.isEmpty()) return false;
         return host.endsWith("angelogcc.github.io")
             || host.endsWith("vidsrc.sh")
+            || host.endsWith("vidsrc.su")
+            || host.endsWith("mapple.fun")
+            || host.endsWith("viduki.net")
             || host.endsWith("vidsrc.net")
             || host.endsWith("vidsrc.to")
             || host.endsWith("vidsrc.me")

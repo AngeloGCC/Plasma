@@ -19,7 +19,7 @@
     { code: 'te', label: 'Telugu', short: 'Telugu' },
   ];
 
-  // Servidores limpos verificados (sem vidsrc.to/anúncios fake; failover automático em 4G/5G/Wi-Fi)
+  // Servidores limpos verificados (failover automático para DNS bloqueado em 4G/5G/Wi-Fi)
   const EMBED_SERVERS = [
     {
       id: 'vidsrc',
@@ -29,6 +29,13 @@
       tv: (id, s, e, sub) => `https://vidsrc.sh/embed/tv/${id}/${s}/${e}${sub ? `?ds_lang=${encodeURIComponent(sub)}` : ''}`,
     },
     {
+      id: 'vidsrcsu',
+      label: 'Vidsrc SU',
+      origin: 'https://vidsrc.su/',
+      movie: (id) => `https://vidsrc.su/embed/movie/${id}`,
+      tv: (id, s, e) => `https://vidsrc.su/embed/tv/${id}/${s}/${e}`,
+    },
+    {
       id: 'vidfast',
       label: 'Vidfast',
       origin: 'https://vidfast.vc/',
@@ -36,11 +43,25 @@
       tv: (id, s, e, sub) => `https://vidfast.vc/tv/${id}/${s}/${e}?autoPlay=true${sub ? `&sub=${encodeURIComponent(sub)}` : ''}`,
     },
     {
+      id: 'mapple',
+      label: 'Mapple',
+      origin: 'https://mapple.fun/',
+      movie: (id) => `https://mapple.fun/watch/movie/${id}`,
+      tv: (id, s, e) => `https://mapple.fun/watch/tv/${id}-${s}-${e}`,
+    },
+    {
       id: 'vidrock',
       label: 'Vidrock',
       origin: 'https://vidrock.net/',
       movie: (id) => `https://vidrock.net/movie/${id}`,
       tv: (id, s, e) => `https://vidrock.net/tv/${id}/${s}/${e}`,
+    },
+    {
+      id: 'viduki',
+      label: 'Viduki',
+      origin: 'https://www.viduki.net/',
+      movie: (id) => `https://www.viduki.net/1/movie/${id}`,
+      tv: (id, s, e) => `https://www.viduki.net/1/tv/${id}/${s}/${e}`,
     },
     {
       id: 'vidnest',
@@ -121,6 +142,7 @@
         { id: 'all', label: 'Todos' },
         { id: 'trending', label: '🔥 Em Alta' },
         { id: 'now_playing', label: '🆕 Lançamentos' },
+        { id: 'upcoming', label: '🔜 Em Breve' },
         { id: 'top_rated', label: '🏆 Melhores' },
         { id: 'action', label: '💥 Ação' },
         { id: 'adventure', label: '🧭 Aventura' },
@@ -150,6 +172,7 @@
         { id: 'all', label: 'Todas' },
         { id: 'trending', label: '🔥 Em Alta' },
         { id: 'on_the_air', label: '📡 No Ar Agora' },
+        { id: 'upcoming', label: '🔜 Em Breve' },
         { id: 'top_rated', label: '🏆 Melhores' },
         { id: 'action_adventure', label: '💥 Ação & Aventura' },
         { id: 'scifi_fantasy', label: '🚀 Sci-Fi & Fantasia' },
