@@ -1,0 +1,43 @@
+name: Build Desktop Releases (Linux & Windows)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm install --no-save electron@36
+      - run: npx --yes electron-builder@25 --linux AppImage --publish never -c.appId=com.plasma.streaming -c.productName=Plasma -c.directories.output=dist -c.linux.artifactName=Plasma-Linux.AppImage -c.linux.icon=build/icon.png -c.files='["**/*","!mobile/**","!release/**","!data/**","!biblioteca/**","!nuvem/**"]' -c.extraMetadata.main=electron/main.js
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          files: dist/Plasma-Linux.AppImage
+          make_latest: true
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm install --no-save electron@36
+      - run: npx --yes electron-builder@25 --win nsis --publish never -c.appId=com.plasma.streaming -c.productName=Plasma -c.directories.output=dist -c.win.artifactName=Plasma-Windows-Setup.exe -c.win.icon=build/icon.png -c.files='["**/*","!mobile/**","!release/**","!data/**","!biblioteca/**","!nuvem/**"]' -c.extraMetadata.main=electron/main.js
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+          files: dist/Plasma-Windows-Setup.exe
+          make_latest: true

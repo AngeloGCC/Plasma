@@ -3487,6 +3487,54 @@
       };
     });
 
+    // Helper de convite (copiar credenciais + link de acesso)
+    function getPublicAccessUrl() {
+      if (!isElectron && /^https?:\/\//i.test(location.origin) && !/localhost|127\.0\.0\.1/i.test(location.hostname)) {
+        return location.origin + location.pathname;
+      }
+      return 'https://angelogcc.github.io/Plasma/';
+    }
+
+    function buildInviteMessage({ displayName, username, password }) {
+      const lines = ['Seu acesso ao Plasma está pronto!', ''];
+      if (displayName && displayName !== username) lines.push(`Nome / Perfil: ${displayName}`);
+      lines.push(`Usuário (ID): ${username}`);
+      lines.push(`Senha: ${password || '(a senha definida na criação)'}`);
+      lines.push(`Acessar (Web ou baixar app): ${getPublicAccessUrl()}`);
+      lines.push('', 'Você pode entrar usando o Usuário (10 dígitos) ou o Nome do perfil.');
+      return lines.join('\n');
+    }
+
+    async function copyTextSafe(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+      }
+    }
+
+    // Downloads multiplataforma (Android, Apple, Linux, Windows, Web)
+    $('btnOpenDownloadsAuth').onclick = () => openModal('downloadAppsModal');
+    $('btnOpenDownloadsSettings').onclick = () => openModal('downloadAppsModal');
+    $('btnAppleInstallTip').onclick = () => {
+      alert(
+        'Instalar no iPhone / iPad / Mac:\n\n' +
+          '1. Abra ' + getPublicAccessUrl() + ' no Safari.\n' +
+          '2. No iPhone/iPad: toque no ícone Compartilhar (quadrado com seta) → "Adicionar à Tela de Início".\n' +
+          '3. No Mac (Safari): Arquivo → "Adicionar ao Dock".\n\n' +
+          'O app atualiza automaticamente sempre que sair uma nova versão!'
+      );
+    };
+
     // Painel Administrador
     async function loadAdminAccounts() {
       const rows = await api('/api/admin/accounts');
@@ -3501,6 +3549,7 @@
               <div class="muted small">User: <code>${esc(a.username)}</code> · Senha: <code>${esc(a.password || '••••••')}</code></div>
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-glass btn-sm" data-adm-copy-user="${esc(a.username)}" data-adm-copy-name="${esc(a.displayName || '')}" data-adm-copy-pass="${esc(a.password || '')}">📋 Copiar</button>
               <button type="button" class="btn btn-glass btn-sm" data-adm-edit="${a.id}" data-adm-name="${esc(a.displayName || '')}">Editar</button>
               <button type="button" class="btn btn-glass btn-sm" data-adm-toggle="${a.id}" data-adm-active="${a.active ? '1' : '0'}">${a.active ? 'Desativar' : 'Ativar'}</button>
               ${a.role !== 'admin' ? `<button type="button" class="btn btn-danger btn-sm" data-adm-del="${a.id}">Excluir</button>` : ''}
@@ -3508,6 +3557,17 @@
           </div>`
         )
         .join('');
+      $('adminAccountsList').querySelectorAll('[data-adm-copy-user]').forEach((b) => {
+        b.onclick = async () => {
+          const msg = buildInviteMessage({
+            displayName: b.dataset.admCopyName,
+            username: b.dataset.admCopyUser,
+            password: b.dataset.admCopyPass === '••••••' ? '' : b.dataset.admCopyPass,
+          });
+          await copyTextSafe(msg);
+          toast('Informações + link copiados!', 'success');
+        };
+      });
       $('adminAccountsList').querySelectorAll('[data-adm-edit]').forEach((b) => {
         b.onclick = async () => {
           const newName = prompt('Nome de identificação da conta (deixe igual para manter):', b.dataset.admName || '');
@@ -3632,19 +3692,37 @@
         else loadAdminSubmissions();
       };
     });
+    let lastCreatedInviteText = '';
+    $('btnCopyCreatedInvite').onclick = async () => {
+      if (!lastCreatedInviteText) return;
+      await copyTextSafe(lastCreatedInviteText);
+      const btn = $('btnCopyCreatedInvite');
+      btn.textContent = '✓ Copiado!';
+      toast('Convite com usuário, senha e link copiado!', 'success');
+      setTimeout(() => { btn.textContent = '📋 Copiar convite'; }, 2000);
+    };
+
     $('adminCreateAccountForm').onsubmit = async (e) => {
       e.preventDefault();
       try {
+        const displayName = $('adminAccName').value.trim();
         const res = await api('/api/admin/accounts', {
           method: 'POST',
           body: {
             username: $('adminAccUser').value.trim(),
             password: $('adminAccPass').value.trim(),
-            displayName: $('adminAccName').value.trim(),
+            displayName,
             role: $('adminAccRole').value,
           },
         });
-        toast(`Conta criada! User: ${res.username} · Senha: ${res.password}`, 'success');
+        lastCreatedInviteText = buildInviteMessage({
+          displayName,
+          username: res.username,
+          password: res.password,
+        });
+        $('adminCreatedInviteText').textContent = lastCreatedInviteText;
+        $('adminCreatedInviteBox').classList.remove('hidden');
+        toast(`Conta criada! Clique em "Copiar convite" para enviar.`, 'success');
         $('adminAccName').value = '';
         await generateRandomCreds();
         loadAdminAccounts();

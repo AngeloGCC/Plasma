@@ -11,23 +11,30 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=39" />
+  <link rel="stylesheet" href="./styles.css?v=40" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
 
   <!-- Tela de Login Ultra-Simplificada (Obrigatória antes de ver qualquer coisa) -->
   <div id="authGate" class="auth-gate">
-    <form id="authLoginForm" class="auth-card glass-panel" autocomplete="off">
-      <div class="brand-big" style="justify-content:center; margin-bottom:18px;">
-        <span class="brand-glyph">P</span>
-        <span>PLASMA</span>
+    <div class="auth-stack">
+      <form id="authLoginForm" class="auth-card glass-panel" autocomplete="off">
+        <div class="brand-big" style="justify-content:center; margin-bottom:18px;">
+          <span class="brand-glyph">P</span>
+          <span>PLASMA</span>
+        </div>
+        <input id="authUsername" type="text" maxlength="40" placeholder="Usuário ou nome do perfil" required />
+        <input id="authPassword" type="password" maxlength="128" placeholder="Senha" required />
+        <div id="authError" class="auth-error"></div>
+        <button type="submit" class="btn btn-accent" style="width:100%;">Entrar</button>
+      </form>
+      <div class="auth-downloads-row">
+        <button type="button" id="btnOpenDownloadsAuth" class="auth-dl-link">
+          📲 Baixar app (Android · Apple · Linux · Windows)
+        </button>
       </div>
-      <input id="authUsername" type="text" maxlength="40" placeholder="Usuário ou nome do perfil" required />
-      <input id="authPassword" type="password" maxlength="128" placeholder="Senha" required />
-      <div id="authError" class="auth-error"></div>
-      <button type="submit" class="btn btn-accent" style="width:100%;">Entrar</button>
-    </form>
+    </div>
   </div>
 
   <!-- Tela de Perfis -->
@@ -593,6 +600,7 @@
           <button type="button" id="btnSettingsToggleAdblock" class="btn btn-glass btn-sm">Alternar uBlock</button>
           <button type="button" id="btnResetAdblockCount" class="btn btn-glass btn-sm">Zerar contadores</button>
           <button type="button" id="btnClearPlayerCache" class="btn btn-glass btn-sm">Limpar cache/cookies do Player</button>
+          <button type="button" id="btnOpenDownloadsSettings" class="btn btn-accent btn-sm">📲 Baixar em outros dispositivos</button>
         </div>
       </div>
     </div>
@@ -739,6 +747,13 @@
           </div>
           <button type="submit" class="btn btn-accent btn-sm">Criar Conta</button>
         </form>
+        <div id="adminCreatedInviteBox" class="invite-created-box hidden">
+          <div class="invite-created-head">
+            <strong>✅ Conta criada — pronto para enviar!</strong>
+            <button type="button" id="btnCopyCreatedInvite" class="btn btn-accent btn-sm">📋 Copiar convite</button>
+          </div>
+          <pre id="adminCreatedInviteText" class="invite-created-pre"></pre>
+        </div>
         <div id="adminAccountsList" class="repos-list"></div>
       </div>
 
@@ -748,6 +763,59 @@
 
       <div id="adminTabSubmissions" class="hidden">
         <div id="adminSubmissionsList" class="repos-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Baixar Plasma (Android, Apple, Linux, Windows ou Acessar pela Web) -->
+  <div id="downloadAppsModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="downloadAppsModal"></div>
+    <div class="modal-card modal-form glass-modal" style="max-width:760px;">
+      <button class="modal-close" data-close="downloadAppsModal" aria-label="Fechar">✕</button>
+      <div style="text-align:center; margin-bottom:18px;">
+        <h2 style="margin-bottom:6px;">📲 Baixar ou Acessar o Plasma</h2>
+        <p class="muted small" style="margin:0;">Escolha sua plataforma abaixo. Todas sincronizam automaticamente com a mesma conta.</p>
+      </div>
+
+      <div class="dl-apps-grid">
+        <div class="dl-app-card">
+          <div class="dl-app-icon">🤖</div>
+          <h3>Android</h3>
+          <p class="muted small">APK nativo com tela cheia, escudo anti-pornô/anúncios e atualização automática (OTA).</p>
+          <a class="btn btn-accent btn-sm dl-app-btn" href="https://github.com/AngeloGCC/Plasma/releases/latest/download/Plasma-Android.apk" target="_blank" rel="noopener">↓ Baixar APK</a>
+        </div>
+
+        <div class="dl-app-card">
+          <div class="dl-app-icon">🍎</div>
+          <h3>Apple (iPhone / iPad / Mac)</h3>
+          <p class="muted small">No Safari, toque em <strong>Compartilhar</strong> → <strong>Adicionar à Tela de Início</strong> para instalar como app com atualização automática.</p>
+          <button type="button" id="btnAppleInstallTip" class="btn btn-glass btn-sm dl-app-btn">Ver passo a passo</button>
+        </div>
+
+        <div class="dl-app-card">
+          <div class="dl-app-icon">🐧</div>
+          <h3>Linux (Programa Desktop)</h3>
+          <p class="muted small">App Electron com Adblock, Escudo Anti-Pornô e DNS Família integrados.</p>
+          <a class="btn btn-accent btn-sm dl-app-btn" href="https://github.com/AngeloGCC/Plasma/releases/latest/download/Plasma-Linux.AppImage" target="_blank" rel="noopener">↓ Baixar AppImage</a>
+        </div>
+
+        <div class="dl-app-card">
+          <div class="dl-app-icon">🪟</div>
+          <h3>Windows (Programa Desktop)</h3>
+          <p class="muted small">Instalador Electron com Adblock, Escudo Anti-Pornô e DNS Família integrados.</p>
+          <a class="btn btn-accent btn-sm dl-app-btn" href="https://github.com/AngeloGCC/Plasma/releases/latest/download/Plasma-Windows-Setup.exe" target="_blank" rel="noopener">↓ Baixar para Windows</a>
+        </div>
+      </div>
+
+      <div class="dl-web-bar">
+        <div>
+          <strong>🌐 Acessar direto pela Página Web</strong>
+          <div class="muted small">Funciona em qualquer navegador, Smart TV ou celular sem instalar nada.</div>
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a href="https://github.com/AngeloGCC/Plasma/releases" target="_blank" rel="noopener" class="btn btn-glass btn-sm">Todas as versões</a>
+          <button type="button" class="btn btn-accent btn-sm" data-close="downloadAppsModal">Usar pela Web</button>
+        </div>
       </div>
     </div>
   </div>
@@ -765,7 +833,7 @@
   <!-- Toast de notificações -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="./cloudAdapter.js?v=39"></script>
-  <script src="./app.js?v=39"></script>
+  <script src="./cloudAdapter.js?v=40"></script>
+  <script src="./app.js?v=40"></script>
 </body>
 </html>
