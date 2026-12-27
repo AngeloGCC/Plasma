@@ -614,7 +614,6 @@
     const iframe = document.createElement('iframe');
     iframe.allowFullscreen = true;
     iframe.setAttribute('allow', 'autoplay; fullscreen; encrypted-media; picture-in-picture');
-    iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-presentation allow-fullscreen');
     iframe.referrerPolicy = 'no-referrer';
     iframe.style.width = '100%';
     iframe.style.height = '100%';
