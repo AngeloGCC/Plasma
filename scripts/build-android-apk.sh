@@ -23,9 +23,10 @@ else
 fi
 echo "============================================================"
 
-# Copia o frontend estático completo (usado como fallback ou modo embutido)
+# Copia o frontend estático completo (sem incluir o .apk para não embutir recursivamente)
 rm -rf "$MOBILE_DIR/www"/*
 cp -a "$ROOT_DIR/public/." "$MOBILE_DIR/www/"
+rm -f "$MOBILE_DIR/www/"*.apk
 
 cat > "$MOBILE_DIR/package.json" <<'EOF'
 {
@@ -399,7 +400,8 @@ chmod +x ./gradlew
 
 OUT_APK="$RELEASE_DIR/Plasma-Android.apk"
 cp -f "$MOBILE_DIR/android/app/build/outputs/apk/debug/app-debug.apk" "$OUT_APK"
+cp -f "$OUT_APK" "$ROOT_DIR/public/Plasma-Android.apk"
 echo "============================================================"
-echo "APK gerado com sucesso em: $OUT_APK"
+echo "APK gerado com sucesso em: $OUT_APK (e publicado em public/Plasma-Android.apk)"
 ls -lh "$OUT_APK"
 echo "============================================================"

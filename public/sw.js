@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'plasma-pwa-v10';
+const CACHE_NAME = 'plasma-pwa-v11';
 const STATIC_ASSETS = ['./', './index.html', './styles.css', './cloudAdapter.js', './app.js', './manifest.json', './icon.svg', './icon-192.png'];
 
 self.addEventListener('install', (event) => {
@@ -18,7 +18,7 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET' || event.request.url.includes('/api/')) return;
+  if (event.request.method !== 'GET' || event.request.url.includes('/api/') || /\.apk(\?.*)?$/i.test(event.request.url)) return;
   const req = event.request;
   // Network-first com cache: 'no-cache' para HTML/JS/CSS garantir atualizações automáticas instantâneas
   const isCode = /\.(html|js|css)(\?.*)?$/i.test(new URL(req.url).pathname) || req.mode === 'navigate';
