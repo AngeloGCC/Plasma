@@ -8,8 +8,8 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const ROOT_DIR = __dirname;
-const DATA_DIR = path.join(ROOT_DIR, 'data');
-const DOWNLOADS_DIR = path.join(ROOT_DIR, 'biblioteca', 'Downloads');
+const DATA_DIR = process.env.PLASMA_DATA_DIR || path.join(ROOT_DIR, 'data');
+const DOWNLOADS_DIR = process.env.PLASMA_DOWNLOADS_DIR || path.join(ROOT_DIR, 'biblioteca', 'Downloads');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const DB_PATH = path.join(DATA_DIR, 'plasma.db');
 const DEFAULT_PORT = Number(process.env.PORT || 3030);

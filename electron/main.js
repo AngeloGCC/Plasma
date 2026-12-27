@@ -4,12 +4,15 @@ const { app, BrowserWindow, Menu, ipcMain, session, shell, webContents } = requi
 const path = require('node:path');
 const fs = require('node:fs');
 const { ElectronBlocker, adsAndTrackingLists } = require('@ghostery/adblocker-electron');
-const { startServer } = require('../server.js');
-
 const APP_ROOT = path.resolve(__dirname, '..');
 const PLAYER_PARTITION = 'persist:plasma-player';
 
 app.setName('Plasma');
+if (app.isPackaged) {
+  process.env.PLASMA_DATA_DIR = path.join(app.getPath('userData'), 'data');
+  process.env.PLASMA_DOWNLOADS_DIR = path.join(app.getPath('downloads'), 'Plasma');
+}
+const { startServer } = require('../server.js');
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');
   app.commandLine.appendSwitch('enable-features', 'UseOzonePlatform');

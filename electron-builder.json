@@ -1,0 +1,36 @@
+{
+  "appId": "com.plasma.streaming",
+  "productName": "Plasma",
+  "directories": {
+    "output": "dist"
+  },
+  "files": [
+    "electron/**/*",
+    "public/**/*",
+    "build/icon.png",
+    "server.js",
+    "package.json",
+    "node_modules/**/*",
+    "!public/*.apk",
+    "!mobile/**",
+    "!release/**",
+    "!data/**",
+    "!biblioteca/**",
+    "!nuvem/**"
+  ],
+  "linux": {
+    "target": ["AppImage"],
+    "icon": "build/icon.png",
+    "artifactName": "Plasma-Linux.AppImage",
+    "category": "AudioVideo"
+  },
+  "win": {
+    "target": ["nsis"],
+    "icon": "build/icon.png",
+    "artifactName": "Plasma-Windows-Setup.exe"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true
+  }
+}
