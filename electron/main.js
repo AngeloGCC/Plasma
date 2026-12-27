@@ -1308,14 +1308,11 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
-  // DNS-over-HTTPS Família (AdGuard Family + Cloudflare for Families): bloqueia pornografia e anúncios adultos no nível de DNS!
+  // DNS-over-HTTPS Família (AdGuard Family): bloqueia pornografia e anúncios adultos sem bloquear vidsrc.sh/vidlink!
   try {
     app.configureHostResolver({
       secureDnsMode: 'automatic',
-      secureDnsServers: [
-        'https://family.adguard-dns.com/dns-query',
-        'https://family.cloudflare-dns.com/dns-query',
-      ],
+      secureDnsServers: ['https://family.adguard-dns.com/dns-query'],
     });
   } catch {}
   buildAppMenu();

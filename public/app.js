@@ -19,45 +19,88 @@
     { code: 'te', label: 'Telugu', short: 'Telugu' },
   ];
 
-  // Servidores verificados ao vivo (Vidsrc primeiro como padrão + failover automático)
+  // Servidores verificados ao vivo (com detecção automática de DNS bloqueado em 4G/5G/Wi-Fi!)
   const EMBED_SERVERS = [
     {
       id: 'vidsrc',
       label: 'Vidsrc',
+      origin: 'https://vidsrc.sh/',
       movie: (id, sub) => `https://vidsrc.sh/embed/movie/${id}${sub ? `?ds_lang=${encodeURIComponent(sub)}` : ''}`,
       tv: (id, s, e, sub) => `https://vidsrc.sh/embed/tv/${id}/${s}/${e}${sub ? `?ds_lang=${encodeURIComponent(sub)}` : ''}`,
     },
     {
-      id: 'vidlink',
-      label: 'Vidlink',
-      movie: (id) => `https://vidlink.pro/movie/${id}?autoplay=true`,
-      tv: (id, s, e) => `https://vidlink.pro/tv/${id}/${s}/${e}?autoplay=true`,
+      id: 'vidsrc2',
+      label: 'Vidsrc 2',
+      origin: 'https://vidsrc.to/',
+      movie: (id) => `https://vidsrc.to/embed/movie/${id}`,
+      tv: (id, s, e) => `https://vidsrc.to/embed/tv/${id}/${s}/${e}`,
     },
     {
       id: 'vidfast',
       label: 'Vidfast',
+      origin: 'https://vidfast.vc/',
       movie: (id, sub) => `https://vidfast.vc/movie/${id}?autoPlay=true${sub ? `&sub=${encodeURIComponent(sub)}` : ''}`,
       tv: (id, s, e, sub) => `https://vidfast.vc/tv/${id}/${s}/${e}?autoPlay=true${sub ? `&sub=${encodeURIComponent(sub)}` : ''}`,
     },
     {
+      id: 'vidlink',
+      label: 'Vidlink',
+      origin: 'https://vidlink.pro/',
+      movie: (id) => `https://vidlink.pro/movie/${id}?autoplay=true`,
+      tv: (id, s, e) => `https://vidlink.pro/tv/${id}/${s}/${e}?autoplay=true`,
+    },
+    {
       id: 'vidrock',
       label: 'Vidrock',
+      origin: 'https://vidrock.net/',
       movie: (id) => `https://vidrock.net/movie/${id}`,
       tv: (id, s, e) => `https://vidrock.net/tv/${id}/${s}/${e}`,
     },
     {
       id: 'vidnest',
       label: 'Vidnest',
+      origin: 'https://vidnest.fun/',
       movie: (id) => `https://vidnest.fun/movie/${id}`,
       tv: (id, s, e) => `https://vidnest.fun/tv/${id}/${s}/${e}`,
     },
     {
       id: 'multiembed',
       label: 'MultiEmbed',
+      origin: 'https://multiembed.mov/',
       movie: (id) => `https://multiembed.mov/?video_id=${id}&tmdb=1`,
       tv: (id, s, e) => `https://multiembed.mov/?video_id=${id}&tmdb=1&s=${s}&e=${e}`,
     },
   ];
+
+  // Cache de acessibilidade DNS por sessão (pula automaticamente servidores bloqueados no 4G/5G/Wi-Fi)
+  const serverReachCache = new Map();
+  async function isServerReachable(srv) {
+    if (!srv?.origin) return true;
+    if (serverReachCache.has(srv.id)) return serverReachCache.get(srv.id);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2200);
+    try {
+      await fetch(srv.origin, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(timer);
+      serverReachCache.set(srv.id, true);
+      return true;
+    } catch {
+      clearTimeout(timer);
+      serverReachCache.set(srv.id, false);
+      return false;
+    }
+  }
+
+  async function pickBestReachableServer(preferredId = 'vidsrc') {
+    const order = [
+      ...EMBED_SERVERS.filter((s) => s.id === preferredId),
+      ...EMBED_SERVERS.filter((s) => s.id !== preferredId),
+    ];
+    for (const srv of order) {
+      if (await isServerReachable(srv)) return srv.id;
+    }
+    return preferredId;
+  }
 
   const HOME_ROWS = [
     { kind: 'trending', label: '🔥 Em Alta Esta Semana', jump: { section: 'movies', sub: 'trending' } },
@@ -1641,7 +1684,15 @@
     loadMediaDetailsForItem(item);
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    const playCurrent = () => {
+    const playCurrent = async () => {
+      const requested = state.player.serverId;
+      const best = await pickBestReachableServer(requested);
+      if (best !== requested) {
+        state.player.serverId = best;
+        paintPlayerServers(cachedExtraRepos);
+        const srvObj = EMBED_SERVERS.find((s) => s.id === best);
+        toast(`Rede bloqueou o servidor anterior — usando ${srvObj?.label || best}`, 'info');
+      }
       state.player.triedServers = new Set([state.player.serverId]);
       const target = buildEmbedUrl(state.player.serverId, item, state.player.season, state.player.episode);
       navigatePlayerTo(target);
