@@ -56,4 +56,12 @@ contextBridge.exposeInMainWorld('plasmaBridge', {
     ipcRenderer.on('plasma:adblock-event', handler);
     return () => ipcRenderer.removeListener('plasma:adblock-event', handler);
   },
+  getCapturedStreams: () => ipcRenderer.invoke('player:get-captured-streams'),
+  clearCapturedStreams: () => ipcRenderer.invoke('player:clear-captured-streams'),
+  onStreamCaptured: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('player:stream-captured', handler);
+    return () => ipcRenderer.removeListener('player:stream-captured', handler);
+  },
 });

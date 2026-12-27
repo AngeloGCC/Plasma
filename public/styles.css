@@ -1976,44 +1976,249 @@ input[type="range"] {
 
 /* ---------- Timeline Segmentada (Intro / Conteúdo / Outro) + Botão Skip ---------- */
 .segmented-timeline {
-  position: absolute;
-  left: 12px;
-  right: 12px;
-  bottom: 8px;
-  z-index: 25;
+  position: relative;
+  width: 100%;
   display: flex;
   align-items: center;
   gap: 5px;
-  height: 6px;
+  height: 14px;
+  cursor: pointer;
   pointer-events: auto;
 }
 
 .seg-track {
   position: relative;
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.24);
   overflow: hidden;
   cursor: pointer;
-  transition: height 0.12s ease;
+  transition: height 0.14s ease, background 0.14s ease;
 }
 
 .segmented-timeline:hover .seg-track {
-  height: 8px;
+  height: 7px;
+  background: rgba(255, 255, 255, 0.3);
 }
 
 .seg-fill {
   display: block;
   height: 100%;
   width: 0%;
-  background: #ffffff;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
   border-radius: 999px;
+}
+
+.cpb-hover-tip {
+  position: absolute;
+  bottom: 18px;
+  transform: translateX(-50%);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(6, 6, 10, 0.9);
+  border: 1px solid var(--border-strong);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* Barra unificada do player próprio (substitui controles nativos do Chromium) */
+.custom-player-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 25;
+  padding: 28px 14px 10px;
+  background: linear-gradient(0deg, rgba(6, 6, 10, 0.94) 0%, rgba(6, 6, 10, 0.65) 58%, transparent 100%);
+  border-radius: 0 0 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  opacity: 1;
+  transition: opacity 0.22s ease;
+}
+
+.player-panel.fullscreen-mode .custom-player-bar {
+  border-radius: 0;
+  padding: 36px 20px 14px;
+}
+
+.custom-player-bar.bar-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cpb-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+}
+
+.cpb-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cpb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.92);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+
+.cpb-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.cpb-btn:active {
+  transform: scale(0.93);
+}
+
+.cpb-btn svg {
+  width: 19px;
+  height: 19px;
+}
+
+.cpb-btn-text {
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.cpb-btn-cc {
+  font-size: 0.72rem;
+  font-weight: 900;
+  padding: 0 8px;
+  height: 26px;
+  border: 1.5px solid rgba(255, 255, 255, 0.72);
+  border-radius: 6px;
+}
+
+.cpb-btn-cc.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.cpb-vol-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cpb-volume {
+  width: 68px;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.cpb-time {
+  margin-left: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.88);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cpb-quality-wrap {
+  position: relative;
+}
+
+.cpb-settings-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  min-width: 190px;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(12, 13, 20, 0.96);
+  border: 1px solid var(--border-strong);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  z-index: 40;
+}
+
+.cpb-pop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cpb-pop-title {
+  font-size: 0.7rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.cpb-pop-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cpb-pop-opt {
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cpb-pop-opt:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.cpb-pop-opt.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+@media (max-width: 640px) {
+  .cpb-volume {
+    display: none;
+  }
+  .cpb-time {
+    font-size: 0.72rem;
+    margin-left: 2px;
+  }
+  .cpb-btn {
+    min-width: 30px;
+    height: 30px;
+    padding: 0 5px;
+  }
 }
 
 .skip-segment-btn {
   position: absolute;
   right: 16px;
-  bottom: 24px;
+  bottom: 86px;
   z-index: 28;
   padding: 8px 16px;
   border-radius: 8px;
@@ -3509,6 +3714,84 @@ select option {
   white-space: pre-wrap;
   word-break: break-word;
   user-select: all;
+}
+
+/* ---------- Modo Colheita (Player Próprio com hls.js) ---------- */
+.harvest-mode-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: #fff;
+  box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.35);
+}
+
+.harvest-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 0.7rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.harvest-mode-btn.active .harvest-count-badge {
+  background: var(--accent);
+  color: #fff;
+}
+
+.player-harvester-slot {
+  position: fixed;
+  left: -10000px;
+  top: -10000px;
+  width: 1280px;
+  height: 720px;
+  opacity: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: -1;
+}
+
+.harvest-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  background: radial-gradient(circle at center, rgba(139, 92, 246, 0.16), #06060a 72%);
+  color: var(--text);
+}
+
+.harvest-spinner {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.14);
+  border-top-color: var(--accent);
+  animation: harvestSpin 0.85s linear infinite;
+}
+
+@keyframes harvestSpin {
+  to { transform: rotate(360deg); }
+}
+
+.harvest-overlay strong {
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.harvest-overlay p {
+  margin: 0;
+  font-size: 0.84rem;
+  color: var(--muted);
+  max-width: 420px;
 }
 
 .browser-shield-tip {

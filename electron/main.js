@@ -33,6 +33,96 @@ const AD_REDIRECT_RE = /(yourbestplace\.top|pulsevideo|\/click\?.*(?:zone|aff|su
 
 const NSFW_FILTER_LIST_URL = 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nsfw.txt';
 
+// Buffer circular do "Modo Colheita" (captura de streams .m3u8 na sessão persist:plasma-player)
+const MAX_CAPTURED_STREAMS = 10;
+const capturedStreams = [];
+const pendingStreamHeaders = new Map();
+
+function recordCapturedStream(details, sourceEvent = 'onResponseStarted') {
+  try {
+    const rawUrl = String(details?.url || '');
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return;
+    if (AD_REDIRECT_RE.test(rawUrl)) return;
+
+    const rType = String(details?.resourceType || 'other').toLowerCase();
+    const allowedTypes = new Set(['xhr', 'media', 'other', 'subframe', 'fetch']);
+    if (!allowedTypes.has(rType)) return;
+
+    const respHeaders = details?.responseHeaders || {};
+    let contentType = '';
+    for (const [k, v] of Object.entries(respHeaders)) {
+      if (k.toLowerCase() === 'content-type') {
+        contentType = Array.isArray(v) ? String(v[0] || '') : String(v || '');
+        break;
+      }
+    }
+
+    const isM3u8 = /\.m3u8(\?|$|#)/i.test(rawUrl) || rawUrl.toLowerCase().includes('.m3u8') || /mpegurl/i.test(contentType);
+    if (!isM3u8) return;
+
+    const status = Number(details?.statusCode || 200);
+    if (sourceEvent === 'onResponseStarted' && (status < 200 || status >= 400)) return;
+
+    const savedHeaders = pendingStreamHeaders.get(rawUrl) || {};
+    const entry = {
+      url: rawUrl,
+      host: parseHostname(rawUrl),
+      referer: String(details?.referrer || savedHeaders.referer || ''),
+      origin: String(savedHeaders.origin || ''),
+      resourceType: rType,
+      contentType,
+      statusCode: status,
+      sourceEvent,
+      timestamp: Date.now(),
+    };
+
+    const existingIdx = capturedStreams.findIndex((x) => x.url === rawUrl);
+    if (existingIdx >= 0) {
+      capturedStreams.splice(existingIdx, 1);
+    }
+    capturedStreams.unshift(entry);
+    if (capturedStreams.length > MAX_CAPTURED_STREAMS) {
+      capturedStreams.length = MAX_CAPTURED_STREAMS;
+    }
+
+    console.log(`[Plasma Harvest] Stream capturado (${rType}, ${status}): ${rawUrl}`);
+
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('player:stream-captured', {
+        entry,
+        count: capturedStreams.length,
+        streams: capturedStreams.slice(),
+      });
+    }
+  } catch {}
+}
+
+function attachStreamSniffer(playerSession) {
+  // IMPORTANTE: o @ghostery/adblocker-electron ocupa onBeforeRequest e onHeadersReceived.
+  // Para NUNCA sobrescrever/desligar o Ghostery, usamos onSendHeaders + onResponseStarted,
+  // que o Ghostery não utiliza.
+  playerSession.webRequest.onSendHeaders({ urls: ['<all_urls>'] }, (details) => {
+    try {
+      const url = String(details?.url || '');
+      if (!url || !url.toLowerCase().includes('.m3u8')) return;
+      const reqHeaders = details?.requestHeaders || {};
+      let referer = '';
+      let origin = '';
+      for (const [k, v] of Object.entries(reqHeaders)) {
+        const lk = k.toLowerCase();
+        if (lk === 'referer') referer = Array.isArray(v) ? String(v[0] || '') : String(v || '');
+        if (lk === 'origin') origin = Array.isArray(v) ? String(v[0] || '') : String(v || '');
+      }
+      if (pendingStreamHeaders.size > 60) pendingStreamHeaders.clear();
+      pendingStreamHeaders.set(url, { referer, origin });
+    } catch {}
+  });
+
+  playerSession.webRequest.onResponseStarted({ urls: ['<all_urls>'] }, (details) => {
+    recordCapturedStream(details, 'onResponseStarted');
+  });
+}
+
 // Estado do motor de bloqueio (uBlock / EasyList + Escudo Dedicado Anti-Pornô HaGeZi NSFW + Family DNS)
 const adblockState = {
   enabled: true,
@@ -235,6 +325,7 @@ function attachPlayerProtection(contents) {
 async function initPlayerSessionAndAdblocker() {
   const playerSession = session.fromPartition(PLAYER_PARTITION);
   playerSession.setUserAgent(buildCleanChromeUserAgent(playerSession.getUserAgent()));
+  attachStreamSniffer(playerSession);
 
   const allowedPerms = new Set(['fullscreen', 'media', 'mediaKeySystem', 'pointerLock']);
   playerSession.setPermissionRequestHandler((_webContents, permission, callback) => {
@@ -365,6 +456,18 @@ ipcMain.handle('plasma:adblock-reset-count', () => {
   adblockState.blockedCount = 0;
   adblockState.blockedRedirects = 0;
   return getAdblockSnapshot();
+});
+
+// IPC do "Modo Colheita"
+ipcMain.handle('player:get-captured-streams', () => ({
+  count: capturedStreams.length,
+  streams: capturedStreams.slice(),
+}));
+
+ipcMain.handle('player:clear-captured-streams', () => {
+  capturedStreams.length = 0;
+  pendingStreamHeaders.clear();
+  return { ok: true, count: 0, streams: [] };
 });
 
 ipcMain.handle('window:open-player', (_event, { url, title } = {}) => openOrFocusPlayerWindow(url, title));

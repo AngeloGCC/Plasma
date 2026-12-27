@@ -569,6 +569,155 @@ async function handleApi(req, res, urlObj) {
     return sendJson(res, 200, { ok: true, name: 'Plasma', version: '2.5.0' });
   }
 
+  // ---------- Relay HLS/Mídia para o "Modo Colheita" (CORS opção b) ----------
+  // Optamos pela via (b) GET /api/relay em vez de webSecurity: false na BrowserWindow:
+  // mantém a segurança da UI Electron intacta, encaminha Referer/Origin/User-Agent exigidos
+  // por CDNs de vídeo, segue redirecionamentos 3xx e reescreve URIs internas do .m3u8.
+  if (pathname === '/api/relay' && (method === 'GET' || method === 'HEAD')) {
+    const rawTarget = String(urlObj.searchParams.get('u') || '').trim();
+    const rawRef = String(urlObj.searchParams.get('r') || '').trim();
+    if (!rawTarget || !/^https?:\/\//i.test(rawTarget)) {
+      return sendError(res, 400, 'URL inválida para relay.');
+    }
+    const isBlockedHost = (h) => {
+      const host = String(h || '').toLowerCase();
+      return !host || host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host.startsWith('169.254.');
+    };
+    let parsedTarget;
+    try {
+      parsedTarget = new URL(rawTarget);
+    } catch {
+      return sendError(res, 400, 'URL malformada para relay.');
+    }
+    if (isBlockedHost(parsedTarget.hostname)) {
+      return sendError(res, 403, 'Destino local não permitido.');
+    }
+
+    let refHeader = '';
+    let originHeader = '';
+    if (rawRef && /^https?:\/\//i.test(rawRef)) {
+      try {
+        const refUrl = new URL(rawRef);
+        refHeader = refUrl.href;
+        originHeader = refUrl.origin;
+      } catch {}
+    }
+
+    const doRelay = (targetStr, redirectsLeft = 5) => {
+      let cur;
+      try {
+        cur = new URL(targetStr);
+      } catch {
+        return sendError(res, 400, 'Redirect inválido.');
+      }
+      if (!/^https?:$/i.test(cur.protocol) || isBlockedHost(cur.hostname)) {
+        return sendError(res, 403, 'Redirect bloqueado.');
+      }
+      const client = cur.protocol === 'https:' ? https : http;
+      const upstreamHeaders = {
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        Accept: '*/*',
+        'Accept-Encoding': 'identity',
+      };
+      if (refHeader) upstreamHeaders.Referer = refHeader;
+      if (originHeader) upstreamHeaders.Origin = originHeader;
+      if (req.headers.range) upstreamHeaders.Range = req.headers.range;
+
+      const upReq = client.request(cur, { method, headers: upstreamHeaders, timeout: 15000 }, (upRes) => {
+        const status = Number(upRes.statusCode || 502);
+        if ([301, 302, 303, 307, 308].includes(status) && upRes.headers.location && redirectsLeft > 0) {
+          upRes.resume();
+          try {
+            const nextUrl = new URL(upRes.headers.location, cur).href;
+            return doRelay(nextUrl, redirectsLeft - 1);
+          } catch {
+            return sendError(res, 502, 'Location inválido no redirect.');
+          }
+        }
+
+        const cType = String(upRes.headers['content-type'] || '');
+        const looksLikeM3u8 =
+          /mpegurl|m3u8/i.test(cType) ||
+          /\.m3u8(\?|$)/i.test(cur.pathname + cur.search);
+
+        if (looksLikeM3u8 && status >= 200 && status < 300 && method === 'GET') {
+          const chunks = [];
+          let total = 0;
+          upRes.on('data', (chunk) => {
+            total += chunk.length;
+            if (total <= 8 * 1024 * 1024) chunks.push(chunk);
+          });
+          upRes.on('end', () => {
+            const text = Buffer.concat(chunks).toString('utf8');
+            const toRelay = (u) => {
+              const trimmed = String(u || '').trim();
+              if (!trimmed || trimmed.startsWith('data:')) return trimmed;
+              try {
+                const abs = new URL(trimmed, cur).href;
+                const p = new URLSearchParams({ u: abs });
+                if (refHeader) p.set('r', refHeader);
+                return `/api/relay?${p.toString()}`;
+              } catch {
+                return trimmed;
+              }
+            };
+            const rewritten = text
+              .split(/\r?\n/)
+              .map((line) => {
+                const t = line.trim();
+                if (!t) return line;
+                if (t.startsWith('#')) {
+                  return line.replace(/URI="([^"]+)"/g, (_m, uri) => `URI="${toRelay(uri)}"`);
+                }
+                return toRelay(t);
+              })
+              .join('\n');
+
+            if (!res.headersSent) {
+              res.writeHead(status, {
+                'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+                'Cache-Control': 'no-store',
+                'Access-Control-Allow-Origin': '*',
+              });
+            }
+            res.end(rewritten);
+          });
+          upRes.on('error', (err) => {
+            if (!res.headersSent) sendError(res, 502, `Erro lendo playlist: ${err.message}`);
+            else res.end();
+          });
+          return;
+        }
+
+        const respHeaders = {
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'no-store',
+        };
+        if (upRes.headers['content-type']) respHeaders['Content-Type'] = upRes.headers['content-type'];
+        if (upRes.headers['content-length']) respHeaders['Content-Length'] = upRes.headers['content-length'];
+        if (upRes.headers['content-range']) respHeaders['Content-Range'] = upRes.headers['content-range'];
+        if (upRes.headers['accept-ranges']) respHeaders['Accept-Ranges'] = upRes.headers['accept-ranges'];
+
+        if (!res.headersSent) res.writeHead(status, respHeaders);
+        upRes.pipe(res);
+      });
+
+      upReq.on('timeout', () => {
+        upReq.destroy(new Error('Tempo esgotado ao buscar stream.'));
+      });
+      upReq.on('error', (err) => {
+        if (!res.headersSent) sendError(res, 502, `Falha no relay: ${err.message}`);
+        else res.end();
+      });
+      req.on('close', () => {
+        try { upReq.destroy(); } catch {}
+      });
+      upReq.end();
+    };
+
+    return doRelay(rawTarget);
+  }
+
   // ---------- Login Obrigatório (Apenas Username 10 dígitos + Senha 6 dígitos) ----------
   if (pathname === '/api/auth/login' && method === 'POST') {
     const body = await readBody(req);
