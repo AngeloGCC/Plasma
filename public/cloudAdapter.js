@@ -250,6 +250,12 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.access_token) {
+        if (data.error_code === 'email_not_confirmed') {
+          throw new Error('Conta ainda não confirmada no Supabase.');
+        }
+        if (res.status === 429) {
+          throw new Error('Muitas tentativas. Aguarde alguns segundos e tente novamente.');
+        }
         throw new Error('Usuário ou senha inválidos.');
       }
       saveSession({ ...data, expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600) });

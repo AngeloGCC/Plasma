@@ -2408,6 +2408,10 @@ select option {
 }
 
 /* ---------- Auth Downloads Link & Download Apps Modal ---------- */
+#downloadAppsModal {
+  z-index: 350;
+}
+
 .auth-stack {
   width: 100%;
   max-width: 380px;
