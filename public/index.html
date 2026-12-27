@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=37" />
+  <link rel="stylesheet" href="./styles.css?v=38" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -23,7 +23,7 @@
         <span class="brand-glyph">P</span>
         <span>PLASMA</span>
       </div>
-      <input id="authUsername" type="text" inputmode="numeric" maxlength="10" placeholder="Usuário" required />
+      <input id="authUsername" type="text" maxlength="40" placeholder="Usuário ou nome do perfil" required />
       <input id="authPassword" type="password" inputmode="numeric" maxlength="6" placeholder="Senha" required />
       <div id="authError" class="auth-error"></div>
       <button type="submit" class="btn btn-accent" style="width:100%;">Entrar</button>
@@ -561,6 +561,14 @@
       </div>
 
       <div class="settings-block">
+        <h3>🔑 Alterar Senha de Acesso</h3>
+        <form id="changePasswordForm" class="inline-action" style="margin-top:8px;">
+          <input id="newAccessPassInput" type="password" inputmode="numeric" maxlength="6" pattern="\d{6}" placeholder="Nova senha (6 dígitos)" required />
+          <button type="submit" class="btn btn-accent btn-sm">Alterar senha</button>
+        </form>
+      </div>
+
+      <div class="settings-block">
         <h3>💬 Enviar Sugestão para o Administrador</h3>
         <form id="suggestionForm" class="form-stack">
           <textarea id="suggestionInput" rows="3" placeholder="Sugira filmes, melhorias ou reporte algum bug..." style="width:100%;background:rgba(255,255,255,0.05);border:1px solid var(--border);border-radius:10px;padding:10px;"></textarea>
@@ -757,7 +765,7 @@
   <!-- Toast de notificações -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="./cloudAdapter.js?v=37"></script>
-  <script src="./app.js?v=37"></script>
+  <script src="./cloudAdapter.js?v=38"></script>
+  <script src="./app.js?v=38"></script>
 </body>
 </html>

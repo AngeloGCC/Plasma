@@ -221,7 +221,28 @@
     if (pathname === '/api/auth/login' && method === 'POST') {
       const username = String(body.username || '').trim();
       const password = String(body.password || '').trim();
-      const email = username.includes('@') ? username : `${username}@plasma.local`;
+      let email = '';
+      if (username.includes('@')) {
+        email = username;
+      } else if (/^\d{10}$/.test(username)) {
+        email = `${username}@plasma.local`;
+      } else {
+        // Resolve nome do perfil (ou display_name) -> user_id@plasma.local via RPC segura
+        try {
+          const rpcRes = await fetch(`${SUPABASE_URL}/rest/v1/rpc/resolve_login_email`, {
+            method: 'POST',
+            headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ login_input: username }),
+          });
+          if (rpcRes.ok) {
+            const resolved = await rpcRes.json();
+            if (resolved && typeof resolved === 'string') email = resolved;
+          }
+        } catch {}
+        if (!email) {
+          throw new Error('Usuário ou senha inválidos.');
+        }
+      }
       const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
         method: 'POST',
         headers: { apikey: SUPABASE_KEY, 'Content-Type': 'application/json' },
@@ -249,6 +270,33 @@
         }
       }
       return { token: data.access_token, account: acc };
+    }
+
+    if (pathname === '/api/auth/change-password' && method === 'POST') {
+      const newPassword = String(body.newPassword || '').trim();
+      if (!/^\d{6}$/.test(newPassword)) {
+        throw new Error('A nova senha deve ter exatamente 6 dígitos numéricos.');
+      }
+      const sess = await refreshSessionIfNeeded();
+      if (!sess?.access_token) throw new Error('Sessão expirada. Faça login novamente.');
+      const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+        method: 'PUT',
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${sess.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ password: newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.msg || data.error_description || data.error || 'Erro ao alterar senha.');
+      if (currentAccount?.role === 'admin') {
+        await sbRest(`accounts?id=eq.${currentAccount.id}`, {
+          method: 'PATCH',
+          body: { password_hint: newPassword },
+        }).catch(() => {});
+      }
+      return { ok: true };
     }
 
     if (pathname === '/api/auth/logout' && method === 'POST') {

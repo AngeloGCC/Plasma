@@ -3448,6 +3448,22 @@
       renderPlayerServers();
     };
 
+    // Alterar senha de acesso (6 dígitos)
+    $('changePasswordForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const newPassword = $('newAccessPassInput').value.trim();
+      if (!/^\d{6}$/.test(newPassword)) {
+        return toast('A nova senha deve ter exatamente 6 dígitos numéricos.');
+      }
+      try {
+        await api('/api/auth/change-password', { method: 'POST', body: { newPassword } });
+        $('newAccessPassInput').value = '';
+        toast('Senha de acesso alterada com sucesso!', 'success');
+      } catch (err) {
+        toast(err.message || 'Erro ao alterar senha.');
+      }
+    };
+
     // Sugestões para o Admin
     $('suggestionForm').onsubmit = async (e) => {
       e.preventDefault();
