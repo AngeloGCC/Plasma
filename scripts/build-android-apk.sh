@@ -166,9 +166,9 @@ public class MainActivity extends BridgeActivity {
     private static final Set<String> BLOCKED_DOMAINS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static volatile boolean shieldLoaded = false;
 
-    // Bloqueio instantâneo desde o milissegundo 0 (redes adultas, pornografia, popunders e redirecionadores)
+    // Bloqueio instantâneo desde o milissegundo 0 (redes adultas, pornografia, popunders, apostas e redirecionadores)
     private static final Pattern INSTANT_SHIELD_RE = Pattern.compile(
-        "(popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclickmega|clickfuse|clickadu|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\\.com|tigrinho|casino|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)",
+        "(popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclck|onclickmega|clickfuse|clickadu|clksite|adsco|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\\.com|tigrinho|cassino|casino|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|popunder|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -187,8 +187,11 @@ public class MainActivity extends BridgeActivity {
             ws.setMediaPlaybackRequiresUserGesture(false);
             ws.setDomStorageEnabled(true);
             ws.setJavaScriptEnabled(true);
-            ws.setSupportMultipleWindows(false);
+            // CRÍTICO no Android WebView: setSupportMultipleWindows(true) faz TODO window.open / target="_blank"
+            // cair em onCreateWindow(), onde retornamos false para MATAR 100% dos popups/anúncios de clique!
+            ws.setSupportMultipleWindows(true);
             ws.setJavaScriptCanOpenWindowsAutomatically(false);
+            ws.setCacheMode(WebSettings.LOAD_DEFAULT);
 
             // Escudo nativo: intercepta e bloqueia TODOS os domínios de pornografia/anúncios adultos e redirects
             wv.setWebViewClient(new BridgeWebViewClient(getBridge()) {
@@ -209,20 +212,38 @@ public class MainActivity extends BridgeActivity {
 
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                    if (request != null && request.getUrl() != null) {
-                        if (isBlockedUri(request.getUrl())) {
-                            return true; // Cancela redirecionamento imediatamente
-                        }
+                    if (request == null || request.getUrl() == null) return true;
+                    Uri uri = request.getUrl();
+                    String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+                    // Bloqueia esquemas de sequestro (intent://, market://, etc.)
+                    if (!"https".equals(scheme) && !"http".equals(scheme)) {
+                        return true;
                     }
-                    return super.shouldOverrideUrlLoading(view, request);
+                    if (isBlockedUri(uri)) {
+                        return true;
+                    }
+                    String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                    // Navegação do frame principal: só permite ficar no próprio Plasma (ou GitHub Releases para baixar)
+                    if (request.isForMainFrame()) {
+                        if (host.equals("angelogcc.github.io") || host.equals("localhost") || host.equals("127.0.0.1")) {
+                            return false; // Carrega dentro do app
+                        }
+                        if (host.equals("github.com") && uri.getPath() != null && uri.getPath().startsWith("/AngeloGCC/Plasma/releases")) {
+                            return super.shouldOverrideUrlLoading(view, request); // Permite abrir download oficial
+                        }
+                        // Bloqueia SILENCIOSAMENTE qualquer tentativa de anúncio sequestrar o app ou abrir o Chrome!
+                        return true;
+                    }
+                    // Subframe (iframe do player): nunca abre navegador externo; ou fica no iframe ou é bloqueado acima
+                    return false;
                 }
             });
 
-            // Bloqueia 100% dos popups (window.open) + habilita tela cheia real em paisagem no vídeo
+            // Bloqueia 100% dos popups (window.open e target="_blank") + habilita tela cheia real em paisagem no vídeo
             wv.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
                 @Override
                 public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                    return false; // Nenhum popup permitido
+                    return false; // Mata 100% dos popups / popunders de clique no player!
                 }
 
                 @Override

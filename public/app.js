@@ -754,8 +754,10 @@
 
   // ---------- Menus integrados à barra única do player: Audio Language & Captions ----------
   function closeAllTrackPopovers() {
-    $('audioPopover').classList.add('hidden');
-    $('captionsPopover').classList.add('hidden');
+    $('audioPopover')?.classList.add('hidden');
+    $('captionsPopover')?.classList.add('hidden');
+    $('serverPopover')?.classList.add('hidden');
+    $('notifPopover')?.classList.add('hidden');
   }
 
   function toggleTrackPopover(id) {
@@ -1424,7 +1426,10 @@
     } catch {}
   }
 
-  async function renderPlayerServers() {
+  let cachedExtraRepos = [];
+  let cachedExtraReposAt = 0;
+
+  function paintPlayerServers(extraRepos = []) {
     const bar = $('playerServersBar');
     if (!bar) return;
     const activeSrvLabel =
@@ -1432,12 +1437,6 @@
       (state.player.serverId === 'archive' ? 'Archive' : 'Servidores');
     const menuLabel = $('btnServerMenuLabel');
     if (menuLabel) menuLabel.textContent = `${activeSrvLabel} ▾`;
-
-    let extraRepos = [];
-    try {
-      const data = await api('/api/player/sources');
-      extraRepos = data.repos || [];
-    } catch {}
 
     const blocks = [];
     if (state.player.item?.tmdbId) {
@@ -1471,26 +1470,29 @@
     bar.innerHTML = blocks.join('');
 
     bar.querySelectorAll('[data-srv]').forEach((btn) => {
-      btn.onclick = () => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
         $('serverPopover').classList.add('hidden');
         state.player.kind = 'embed';
         state.player.serverId = btn.dataset.srv;
         state.player.triedServers = new Set([btn.dataset.srv]);
-        renderPlayerServers();
+        paintPlayerServers(cachedExtraRepos);
         const target = buildEmbedUrl(state.player.serverId, state.player.item, state.player.season, state.player.episode);
         navigatePlayerTo(target);
         saveWatchHistory();
+        toast(`Servidor: ${EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId}`, 'success');
       };
     });
 
     const archBtn = bar.querySelector('[data-srv-archive]');
     if (archBtn) {
-      archBtn.onclick = async () => {
+      archBtn.onclick = async (e) => {
+        e.stopPropagation();
         $('serverPopover').classList.add('hidden');
         const q = state.player.item?.title || '';
         if (!q) return;
         state.player.serverId = 'archive';
-        renderPlayerServers();
+        paintPlayerServers(cachedExtraRepos);
         toast(`Buscando "${q}" no Internet Archive...`);
         try {
           const res = await api(`/api/archive/search?q=${encodeURIComponent(q)}&page=1`);
@@ -1503,7 +1505,8 @@
     }
 
     bar.querySelectorAll('[data-srv-repo]').forEach((btn) => {
-      btn.onclick = async () => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
         $('serverPopover').classList.add('hidden');
         const repoId = Number(btn.dataset.srvRepo);
         const rName = btn.dataset.srvRname || 'Repositório';
@@ -1517,6 +1520,22 @@
         }
       };
     });
+  }
+
+  async function renderPlayerServers() {
+    // Pinta imediatamente de forma síncrona (zero atraso no clique/toque!)
+    paintPlayerServers(cachedExtraRepos);
+    if (Date.now() - cachedExtraReposAt > 30000) {
+      try {
+        const data = await api('/api/player/sources');
+        const nextRepos = data.repos || [];
+        cachedExtraReposAt = Date.now();
+        if (JSON.stringify(nextRepos) !== JSON.stringify(cachedExtraRepos)) {
+          cachedExtraRepos = nextRepos;
+          paintPlayerServers(cachedExtraRepos);
+        }
+      } catch {}
+    }
   }
 
   async function saveWatchHistory() {
@@ -3443,8 +3462,13 @@
     // Botão oculto de servidores no player
     $('btnServerMenu').onclick = (e) => {
       e.stopPropagation();
-      $('serverPopover').classList.toggle('hidden');
-      renderPlayerServers();
+      const pop = $('serverPopover');
+      const willOpen = pop.classList.contains('hidden');
+      closeAllTrackPopovers();
+      if (willOpen) {
+        pop.classList.remove('hidden');
+        renderPlayerServers();
+      }
     };
 
     // Alterar senha de acesso (mín. 6 caracteres)
