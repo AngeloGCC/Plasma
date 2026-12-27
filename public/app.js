@@ -3448,12 +3448,12 @@
       renderPlayerServers();
     };
 
-    // Alterar senha de acesso (6 dígitos)
+    // Alterar senha de acesso (mín. 6 caracteres)
     $('changePasswordForm').onsubmit = async (e) => {
       e.preventDefault();
       const newPassword = $('newAccessPassInput').value.trim();
-      if (!/^\d{6}$/.test(newPassword)) {
-        return toast('A nova senha deve ter exatamente 6 dígitos numéricos.');
+      if (newPassword.length < 6) {
+        return toast('A nova senha deve ter pelo menos 6 caracteres.');
       }
       try {
         await api('/api/auth/change-password', { method: 'POST', body: { newPassword } });
@@ -3512,11 +3512,11 @@
         b.onclick = async () => {
           const newName = prompt('Nome de identificação da conta (deixe igual para manter):', b.dataset.admName || '');
           if (newName === null) return;
-          const newPass = prompt('Nova senha de 6 dígitos (deixe em branco para manter a senha atual):', '');
+          const newPass = prompt('Nova senha (mín. 6 caracteres — deixe em branco para manter a senha atual):', '');
           if (newPass === null) return;
           const body = { displayName: newName.trim() };
           if (newPass.trim()) {
-            if (!/^\d{6}$/.test(newPass.trim())) return toast('A senha deve ter exatamente 6 dígitos numéricos.');
+            if (newPass.trim().length < 6) return toast('A senha deve ter pelo menos 6 caracteres.');
             body.password = newPass.trim();
           }
           try {

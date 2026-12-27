@@ -78,7 +78,7 @@ Deno.serve(async (req) => {
       const role = body.role === 'admin' ? 'admin' : 'user';
 
       if (!/^\d{10}$/.test(userId)) return json({ error: 'O username deve ter 10 dígitos.' }, 400);
-      if (!/^\d{6}$/.test(password)) return json({ error: 'A senha deve ter 6 dígitos.' }, 400);
+      if (password.length < 6) return json({ error: 'A senha deve ter pelo menos 6 caracteres.' }, 400);
 
       const email = `${userId}@plasma.local`;
       const { data: createdAuth, error: authErr } = await adminClient.auth.admin.createUser({
@@ -124,7 +124,7 @@ Deno.serve(async (req) => {
       if (body.displayName !== undefined) updates.display_name = String(body.displayName).trim().slice(0, 40);
       if (body.active !== undefined && id !== callerAcc.id) updates.active = Boolean(body.active);
       if (body.role !== undefined && id !== callerAcc.id) updates.role = body.role === 'admin' ? 'admin' : 'user';
-      if (body.password && /^\d{6}$/.test(String(body.password).trim())) {
+      if (body.password && String(body.password).trim().length >= 6) {
         const pw = String(body.password).trim();
         await adminClient.auth.admin.updateUserById(id, { password: pw });
         updates.password_hint = pw;

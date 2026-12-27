@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=38" />
+  <link rel="stylesheet" href="./styles.css?v=39" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -24,7 +24,7 @@
         <span>PLASMA</span>
       </div>
       <input id="authUsername" type="text" maxlength="40" placeholder="Usuário ou nome do perfil" required />
-      <input id="authPassword" type="password" inputmode="numeric" maxlength="6" placeholder="Senha" required />
+      <input id="authPassword" type="password" maxlength="128" placeholder="Senha" required />
       <div id="authError" class="auth-error"></div>
       <button type="submit" class="btn btn-accent" style="width:100%;">Entrar</button>
     </form>
@@ -563,7 +563,7 @@
       <div class="settings-block">
         <h3>🔑 Alterar Senha de Acesso</h3>
         <form id="changePasswordForm" class="inline-action" style="margin-top:8px;">
-          <input id="newAccessPassInput" type="password" inputmode="numeric" maxlength="6" pattern="\d{6}" placeholder="Nova senha (6 dígitos)" required />
+          <input id="newAccessPassInput" type="password" minlength="6" maxlength="128" placeholder="Nova senha (mín. 6 caracteres)" required />
           <button type="submit" class="btn btn-accent btn-sm">Alterar senha</button>
         </form>
       </div>
@@ -720,8 +720,8 @@
               <input id="adminAccUser" type="text" maxlength="10" pattern="\d{10}" required />
             </label>
             <label>
-              <span>Senha (6 dígitos)</span>
-              <input id="adminAccPass" type="text" maxlength="6" pattern="\d{6}" required />
+              <span>Senha (mín. 6 caracteres)</span>
+              <input id="adminAccPass" type="text" minlength="6" maxlength="128" required />
             </label>
           </div>
           <div class="acervo-two-col">
@@ -765,7 +765,7 @@
   <!-- Toast de notificações -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="./cloudAdapter.js?v=38"></script>
-  <script src="./app.js?v=38"></script>
+  <script src="./cloudAdapter.js?v=39"></script>
+  <script src="./app.js?v=39"></script>
 </body>
 </html>

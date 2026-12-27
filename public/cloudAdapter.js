@@ -274,8 +274,8 @@
 
     if (pathname === '/api/auth/change-password' && method === 'POST') {
       const newPassword = String(body.newPassword || '').trim();
-      if (!/^\d{6}$/.test(newPassword)) {
-        throw new Error('A nova senha deve ter exatamente 6 dígitos numéricos.');
+      if (newPassword.length < 6) {
+        throw new Error('A nova senha deve ter pelo menos 6 caracteres.');
       }
       const sess = await refreshSessionIfNeeded();
       if (!sess?.access_token) throw new Error('Sessão expirada. Faça login novamente.');
