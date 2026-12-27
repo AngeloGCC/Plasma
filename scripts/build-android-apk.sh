@@ -162,10 +162,42 @@ import java.io.ByteArrayInputStream;
 import java.io.InputStreamReader;
 import java.util.Collections;
 import java.util.Set;
+import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.WebViewClient;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
+    private static final String APP_VERSION = "2.8.0";
+    private static final int MAX_CAPTURED_STREAMS = 10;
     private static final Set<String> BLOCKED_DOMAINS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static volatile boolean shieldLoaded = false;
 
@@ -175,15 +207,429 @@ public class MainActivity extends BridgeActivity {
         Pattern.CASE_INSENSITIVE
     );
 
-    private static class PlasmaAppBridge {
+    private static final Pattern M3U8_URI_ATTR_RE = Pattern.compile("URI=\"([^\"]+)\"");
+    private static final String HARVEST_AUTOPLAY_JS =
+        "(() => { try {" +
+        "  document.querySelectorAll('video').forEach((v) => { v.muted = true; if (v.paused && (v.readyState >= 1 || v.currentSrc || v.src)) v.play().catch(() => {}); });" +
+        "  if (typeof window.jwplayer === 'function') { try { const jw = window.jwplayer(); if (jw && jw.setMute) jw.setMute(true); if (jw && jw.play) jw.play(true); } catch {} }" +
+        "  const sels = ['#bigPlay','.jw-bigplay','#pl_but','#pl_but_background','#play_button','#play-button','.play-button','.play-btn','.vjs-big-play-button','.jw-display-icon-container','.plyr__control--overlaid','button[aria-label=\"Play\" i]'];" +
+        "  for (const s of sels) { const el = document.querySelector(s); if (el) { el.click(); break; } }" +
+        "} catch {} })();";
+
+    private final List<JSONObject> capturedStreams = new CopyOnWriteArrayList<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private WebView harvesterWebView = null;
+    private volatile String currentHarvestUrl = "";
+    private volatile int relayPort = 0;
+    private ServerSocket relaySocket = null;
+    private final ExecutorService relayPool = Executors.newCachedThreadPool();
+
+    private class PlasmaAppBridge {
         @JavascriptInterface
         public boolean isNativeApp() {
             return true;
         }
         @JavascriptInterface
         public String getVersion() {
-            return "2.7.1";
+            return APP_VERSION;
         }
+        @JavascriptInterface
+        public boolean hasHarvester() {
+            return true;
+        }
+        @JavascriptInterface
+        public String getRelayBaseUrl() {
+            int p = relayPort;
+            return p > 0 ? ("http://127.0.0.1:" + p) : "";
+        }
+        @JavascriptInterface
+        public void startHarvest(final String url) {
+            if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) return;
+            clearCapturedStreamsInternal();
+            currentHarvestUrl = url;
+            mainHandler.post(() -> {
+                ensureHarvesterWebView();
+                if (harvesterWebView != null) {
+                    harvesterWebView.loadUrl("about:blank");
+                    harvesterWebView.loadUrl(url);
+                }
+            });
+        }
+        @JavascriptInterface
+        public void stopHarvest() {
+            currentHarvestUrl = "";
+            mainHandler.post(() -> {
+                if (harvesterWebView != null) {
+                    harvesterWebView.stopLoading();
+                    harvesterWebView.loadUrl("about:blank");
+                }
+            });
+        }
+        @JavascriptInterface
+        public String getCapturedStreams() {
+            try {
+                JSONObject res = new JSONObject();
+                JSONArray arr = new JSONArray();
+                for (JSONObject o : capturedStreams) arr.put(o);
+                res.put("count", arr.length());
+                res.put("streams", arr);
+                return res.toString();
+            } catch (Exception e) {
+                return "{\"count\":0,\"streams\":[]}";
+            }
+        }
+        @JavascriptInterface
+        public void clearCapturedStreams() {
+            clearCapturedStreamsInternal();
+        }
+    }
+
+    private void clearCapturedStreamsInternal() {
+        capturedStreams.clear();
+    }
+
+    private void recordCapturedStream(String rawUrl, String referer, String origin) {
+        if (rawUrl == null || (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://"))) return;
+        String lower = rawUrl.toLowerCase();
+        if (!lower.contains(".m3u8")) return;
+        try {
+            Uri uri = Uri.parse(rawUrl);
+            if (isBlockedUri(uri)) return;
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+            String finalRef = (referer != null && !referer.isEmpty()) ? referer : currentHarvestUrl;
+
+            JSONObject entry = new JSONObject();
+            entry.put("url", rawUrl);
+            entry.put("host", host);
+            entry.put("referer", finalRef != null ? finalRef : "");
+            entry.put("origin", origin != null ? origin : "");
+            entry.put("timestamp", System.currentTimeMillis());
+
+            // Deduplica por URL e mantém buffer circular das últimas 10 capturas
+            for (int i = capturedStreams.size() - 1; i >= 0; i--) {
+                if (rawUrl.equals(capturedStreams.get(i).optString("url"))) {
+                    capturedStreams.remove(i);
+                }
+            }
+            capturedStreams.add(0, entry);
+            while (capturedStreams.size() > MAX_CAPTURED_STREAMS) {
+                capturedStreams.remove(capturedStreams.size() - 1);
+            }
+
+            JSONObject payload = new JSONObject();
+            payload.put("entry", entry);
+            JSONArray arr = new JSONArray();
+            for (JSONObject o : capturedStreams) arr.put(o);
+            payload.put("count", arr.length());
+            payload.put("streams", arr);
+
+            final String jsPayload = payload.toString();
+            mainHandler.post(() -> {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().evaluateJavascript(
+                        "window.__onPlasmaAndroidStreamCaptured && window.__onPlasmaAndroidStreamCaptured(" + jsPayload + ");",
+                        null
+                    );
+                }
+            });
+        } catch (Exception ignored) {}
+    }
+
+    private void ensureHarvesterWebView() {
+        if (harvesterWebView != null) return;
+        try {
+            WebView hwv = new WebView(this);
+            WebSettings ws = hwv.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            ws.setMediaPlaybackRequiresUserGesture(false);
+            ws.setSupportMultipleWindows(true);
+            ws.setJavaScriptCanOpenWindowsAutomatically(false);
+            ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+            hwv.setAlpha(0f);
+            hwv.setTranslationX(-10000f);
+            hwv.setClickable(false);
+            hwv.setFocusable(false);
+
+            hwv.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                    return false;
+                }
+            });
+
+            hwv.setWebViewClient(new WebViewClient() {
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                    if (request != null && request.getUrl() != null) {
+                        Uri uri = request.getUrl();
+                        if (isBlockedUri(uri)) {
+                            return new WebResourceResponse(
+                                "text/plain",
+                                "utf-8",
+                                204,
+                                "Blocked by Plasma Shield",
+                                Collections.emptyMap(),
+                                new ByteArrayInputStream(new byte[0])
+                            );
+                        }
+                        String u = uri.toString();
+                        if (u.toLowerCase().contains(".m3u8")) {
+                            Map<String, String> hdrs = request.getRequestHeaders();
+                            String ref = "";
+                            String orig = "";
+                            if (hdrs != null) {
+                                for (Map.Entry<String, String> e : hdrs.entrySet()) {
+                                    if ("referer".equalsIgnoreCase(e.getKey())) ref = e.getValue();
+                                    else if ("origin".equalsIgnoreCase(e.getKey())) orig = e.getValue();
+                                }
+                            }
+                            recordCapturedStream(u, ref, orig);
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request);
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    if (request == null || request.getUrl() == null) return true;
+                    Uri uri = request.getUrl();
+                    String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
+                    if (!"https".equals(scheme) && !"http".equals(scheme)) return true;
+                    if (isBlockedUri(uri)) return true;
+                    String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                    return !isAllowedPlayerHost(host) && request.hasGesture();
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String url) {
+                    super.onPageFinished(view, url);
+                    if (url == null || "about:blank".equals(url)) return;
+                    int[] delays = new int[]{700, 2400, 5500, 9000};
+                    for (int d : delays) {
+                        mainHandler.postDelayed(() -> {
+                            if (harvesterWebView != null && !currentHarvestUrl.isEmpty()) {
+                                harvesterWebView.evaluateJavascript(HARVEST_AUTOPLAY_JS, null);
+                            }
+                        }, d);
+                    }
+                }
+            });
+
+            FrameLayout decor = (FrameLayout) getWindow().getDecorView();
+            decor.addView(hwv, new FrameLayout.LayoutParams(1280, 720));
+            harvesterWebView = hwv;
+        } catch (Exception ignored) {}
+    }
+
+    // Mini relay HTTP local (127.0.0.1) para CORS + Referer + rewrite de .m3u8 no hls.js do APK Android
+    private void startLocalRelayServer() {
+        if (relaySocket != null && !relaySocket.isClosed()) return;
+        new Thread(() -> {
+            try {
+                relaySocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+                relayPort = relaySocket.getLocalPort();
+                while (!relaySocket.isClosed()) {
+                    final Socket client = relaySocket.accept();
+                    relayPool.execute(() -> handleRelayClient(client));
+                }
+            } catch (Exception ignored) {}
+        }, "plasma-local-relay").start();
+    }
+
+    private void handleRelayClient(Socket socket) {
+        try {
+            socket.setSoTimeout(15000);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            String reqLine = reader.readLine();
+            if (reqLine == null || reqLine.isEmpty()) return;
+            String[] parts = reqLine.split(" ");
+            if (parts.length < 2) return;
+            String method = parts[0].toUpperCase();
+            String fullPath = parts[1];
+
+            String rangeHeader = null;
+            String hLine;
+            while ((hLine = reader.readLine()) != null && !hLine.isEmpty()) {
+                int colon = hLine.indexOf(':');
+                if (colon > 0 && "range".equalsIgnoreCase(hLine.substring(0, colon).trim())) {
+                    rangeHeader = hLine.substring(colon + 1).trim();
+                }
+            }
+
+            OutputStream rawOut = new BufferedOutputStream(socket.getOutputStream());
+            if ("OPTIONS".equals(method)) {
+                sendSimpleResponse(rawOut, 204, "No Content", "text/plain", new byte[0]);
+                return;
+            }
+            if (!fullPath.startsWith("/relay?")) {
+                sendSimpleResponse(rawOut, 404, "Not Found", "text/plain", "Not found".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            Map<String, String> params = parseQueryParams(fullPath.substring("/relay?".length()));
+            String targetUrl = params.get("u");
+            String refUrl = params.get("r");
+            if (targetUrl == null || (!targetUrl.startsWith("https://") && !targetUrl.startsWith("http://"))) {
+                sendSimpleResponse(rawOut, 400, "Bad Request", "text/plain", "Bad URL".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            String originHeader = "";
+            if (refUrl != null && !refUrl.isEmpty()) {
+                try {
+                    URL ru = new URL(refUrl);
+                    originHeader = ru.getProtocol() + "://" + ru.getHost() + (ru.getPort() > 0 ? ":" + ru.getPort() : "");
+                } catch (Exception ignored) {}
+            }
+
+            HttpURLConnection conn = openFollowingRedirects(targetUrl, method, refUrl, originHeader, rangeHeader, 5);
+            if (conn == null) {
+                sendSimpleResponse(rawOut, 502, "Bad Gateway", "text/plain", "Upstream error".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            int status = conn.getResponseCode();
+            String finalUrl = conn.getURL().toString();
+            String cType = conn.getContentType() != null ? conn.getContentType() : "application/octet-stream";
+            boolean isM3u8 = cType.toLowerCase().contains("mpegurl") || cType.toLowerCase().contains("m3u8") || finalUrl.toLowerCase().contains(".m3u8");
+
+            InputStream in = (status >= 200 && status < 400) ? conn.getInputStream() : conn.getErrorStream();
+            if (isM3u8 && status >= 200 && status < 300 && "GET".equals(method) && in != null) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) != -1 && bos.size() < 8 * 1024 * 1024) {
+                    bos.write(buf, 0, n);
+                }
+                in.close();
+                conn.disconnect();
+                String rewritten = rewriteM3u8(bos.toString("UTF-8"), finalUrl, refUrl);
+                sendSimpleResponse(rawOut, status, "OK", "application/vnd.apple.mpegurl; charset=utf-8", rewritten.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            StringBuilder headers = new StringBuilder();
+            headers.append("HTTP/1.1 ").append(status).append(" OK\r\n");
+            headers.append("Content-Type: ").append(cType).append("\r\n");
+            headers.append("Access-Control-Allow-Origin: *\r\n");
+            headers.append("Cache-Control: no-store\r\n");
+            long cLen = conn.getContentLengthLong();
+            if (cLen >= 0) headers.append("Content-Length: ").append(cLen).append("\r\n");
+            String cRange = conn.getHeaderField("Content-Range");
+            if (cRange != null) headers.append("Content-Range: ").append(cRange).append("\r\n");
+            String aRanges = conn.getHeaderField("Accept-Ranges");
+            if (aRanges != null) headers.append("Accept-Ranges: ").append(aRanges).append("\r\n");
+            headers.append("Connection: close\r\n\r\n");
+            rawOut.write(headers.toString().getBytes(StandardCharsets.UTF_8));
+
+            if (in != null && !"HEAD".equals(method)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    rawOut.write(buf, 0, n);
+                }
+                in.close();
+            }
+            rawOut.flush();
+            conn.disconnect();
+        } catch (Exception ignored) {
+        } finally {
+            try { socket.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private HttpURLConnection openFollowingRedirects(String urlStr, String method, String refUrl, String originHeader, String rangeHeader, int left) throws Exception {
+        String cur = urlStr;
+        for (int i = 0; i <= left; i++) {
+            URL u = new URL(cur);
+            String host = u.getHost() != null ? u.getHost().toLowerCase() : "";
+            if (host.equals("127.0.0.1") || host.equals("localhost") || host.equals("0.0.0.0")) return null;
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(15000);
+            conn.setRequestMethod("HEAD".equals(method) ? "HEAD" : "GET");
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36");
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            if (refUrl != null && !refUrl.isEmpty()) conn.setRequestProperty("Referer", refUrl);
+            if (originHeader != null && !originHeader.isEmpty()) conn.setRequestProperty("Origin", originHeader);
+            if (rangeHeader != null && !rangeHeader.isEmpty()) conn.setRequestProperty("Range", rangeHeader);
+            int code = conn.getResponseCode();
+            if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && i < left) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) return null;
+                cur = new URL(u, loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        return null;
+    }
+
+    private String rewriteM3u8(String body, String baseUrl, String refUrl) {
+        String[] lines = body.split("\\r?\\n");
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String t = line.trim();
+            if (t.isEmpty()) {
+                out.append(line).append("\n");
+            } else if (t.startsWith("#")) {
+                Matcher m = M3U8_URI_ATTR_RE.matcher(line);
+                StringBuffer sb = new StringBuffer();
+                while (m.find()) {
+                    m.appendReplacement(sb, Matcher.quoteReplacement("URI=\"" + toLocalRelayUrl(m.group(1), baseUrl, refUrl) + "\""));
+                }
+                m.appendTail(sb);
+                out.append(sb).append("\n");
+            } else {
+                out.append(toLocalRelayUrl(t, baseUrl, refUrl)).append("\n");
+            }
+        }
+        return out.toString();
+    }
+
+    private String toLocalRelayUrl(String rawUri, String baseUrl, String refUrl) {
+        try {
+            if (rawUri == null || rawUri.isEmpty() || rawUri.startsWith("data:")) return rawUri;
+            String abs = new URL(new URL(baseUrl), rawUri).toString();
+            String encodedU = URLEncoder.encode(abs, "UTF-8");
+            String encodedR = (refUrl != null && !refUrl.isEmpty()) ? ("&r=" + URLEncoder.encode(refUrl, "UTF-8")) : "";
+            return "http://127.0.0.1:" + relayPort + "/relay?u=" + encodedU + encodedR;
+        } catch (Exception e) {
+            return rawUri;
+        }
+    }
+
+    private Map<String, String> parseQueryParams(String qs) {
+        Map<String, String> map = new HashMap<>();
+        if (qs == null || qs.isEmpty()) return map;
+        for (String pair : qs.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq > 0) {
+                try {
+                    map.put(URLDecoder.decode(pair.substring(0, eq), "UTF-8"), URLDecoder.decode(pair.substring(eq + 1), "UTF-8"));
+                } catch (Exception ignored) {}
+            }
+        }
+        return map;
+    }
+
+    private void sendSimpleResponse(OutputStream out, int code, String reason, String cType, byte[] body) throws Exception {
+        String h = "HTTP/1.1 " + code + " " + reason + "\r\n"
+            + "Content-Type: " + cType + "\r\n"
+            + "Content-Length: " + body.length + "\r\n"
+            + "Access-Control-Allow-Origin: *\r\n"
+            + "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
+            + "Cache-Control: no-store\r\n"
+            + "Connection: close\r\n\r\n";
+        out.write(h.getBytes(StandardCharsets.UTF_8));
+        if (body.length > 0) out.write(body);
+        out.flush();
     }
 
     private View customFullscreenView = null;
@@ -226,6 +672,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         loadShieldListAsync();
+        startLocalRelayServer();
         configureSystemBars();
 
         if (getBridge() != null && getBridge().getWebView() != null) {
@@ -238,6 +685,7 @@ public class MainActivity extends BridgeActivity {
             // cair em onCreateWindow(), onde retornamos false para MATAR 100% dos popups/anúncios de clique!
             ws.setSupportMultipleWindows(true);
             ws.setJavaScriptCanOpenWindowsAutomatically(false);
+            ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             ws.setCacheMode(WebSettings.LOAD_DEFAULT);
             // Mantém o User-Agent 100% puro do Chrome Mobile (evita rejeição em players) e expõe flag nativa via JS Bridge
             wv.addJavascriptInterface(new PlasmaAppBridge(), "PlasmaAndroidApp");
@@ -434,13 +882,44 @@ public class MainActivity extends BridgeActivity {
             controller.setAppearanceLightNavigationBars(false);
         }
     }
+    @Override
+    public void onDestroy() {
+        try {
+            if (harvesterWebView != null) {
+                harvesterWebView.loadUrl("about:blank");
+                harvesterWebView.destroy();
+                harvesterWebView = null;
+            }
+            if (relaySocket != null) relaySocket.close();
+            relayPool.shutdownNow();
+        } catch (Exception ignored) {}
+        super.onDestroy();
+    }
 }
 EOF
 
+# Permite HTTP apenas em 127.0.0.1/localhost para o mini-relay local do Modo Colheita
+XML_DIR="$MOBILE_DIR/android/app/src/main/res/xml"
+mkdir -p "$XML_DIR"
+cat > "$XML_DIR/network_security_config.xml" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>
+EOF
+
+MANIFEST_FILE="$MOBILE_DIR/android/app/src/main/AndroidManifest.xml"
+if [ -f "$MANIFEST_FILE" ] && ! grep -q "networkSecurityConfig" "$MANIFEST_FILE"; then
+  sed -i 's|<application|<application android:networkSecurityConfig="@xml/network_security_config"|' "$MANIFEST_FILE"
+fi
+
 # Incrementa versionCode para permitir atualizar por cima do APK antigo sem desinstalar
 if [ -f "$MOBILE_DIR/android/app/build.gradle" ]; then
-  sed -i 's/versionCode [0-9]\+/versionCode 4/' "$MOBILE_DIR/android/app/build.gradle"
-  sed -i 's/versionName "[^"]*"/versionName "2.7.1"/' "$MOBILE_DIR/android/app/build.gradle"
+  sed -i 's/versionCode [0-9]\+/versionCode 5/' "$MOBILE_DIR/android/app/build.gradle"
+  sed -i 's/versionName "[^"]*"/versionName "2.8.0"/' "$MOBILE_DIR/android/app/build.gradle"
 fi
 
 printf "sdk.dir=%s\n" "$SDK_DIR" > "$MOBILE_DIR/android/local.properties"

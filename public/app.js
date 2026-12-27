@@ -3,6 +3,31 @@
 (() => {
   const isElectron = Boolean(window.plasmaBridge?.isElectron);
   const isPlasmaAndroidApp = Boolean(window.PlasmaAndroidApp) || /PlasmaAndroidApp\//i.test(navigator.userAgent || '');
+  const LATEST_ANDROID_VERSION = '2.8.0';
+  const androidStreamListeners = new Set();
+  window.__onPlasmaAndroidStreamCaptured = (payload) => {
+    androidStreamListeners.forEach((fn) => {
+      try { fn(payload); } catch {}
+    });
+  };
+  function hasAndroidHarvester() {
+    try {
+      return Boolean(window.PlasmaAndroidApp && typeof window.PlasmaAndroidApp.hasHarvester === 'function' && window.PlasmaAndroidApp.hasHarvester());
+    } catch {
+      return false;
+    }
+  }
+  function hasNativeHarvester() {
+    return (isElectron && Boolean(window.plasmaBridge?.onStreamCaptured)) || hasAndroidHarvester();
+  }
+  function compareSemver(a, b) {
+    const pa = String(a || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || '0.0.0').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  }
   if (isPlasmaAndroidApp) {
     document.documentElement.classList.add('is-android-app');
   }
@@ -340,8 +365,8 @@
       trackDetectTimer: null,
       autoPlayTimers: [],
       autoPlayDoneForUrl: '',
-      // Estado do "Modo Colheita" (ativado automaticamente no Electron para evitar anúncios/redirects)
-      harvestMode: isElectron,
+      // Estado do "Modo Colheita" (ativado automaticamente no Electron e no APK Android v2.8.0+)
+      harvestMode: hasNativeHarvester(),
       harvestActive: false,
       harvestCount: 0,
       harvestTimer: null,
@@ -581,7 +606,7 @@
     const btn = $('btnHarvestMode');
     const badge = $('harvestCountBadge');
     if (!btn) return;
-    const canHarvest = isElectron && Boolean(window.plasmaBridge?.onStreamCaptured);
+    const canHarvest = hasNativeHarvester();
     btn.classList.toggle('hidden', !canHarvest);
     btn.classList.toggle('active', Boolean(state.player.harvestMode));
     if (badge) badge.textContent = String(state.player.harvestCount || 0);
@@ -610,6 +635,9 @@
       try { state.player.harvestUnsub(); } catch {}
       state.player.harvestUnsub = null;
     }
+    if (clearSlot && hasAndroidHarvester()) {
+      try { window.PlasmaAndroidApp.stopHarvest(); } catch {}
+    }
     if (clearSlot && state.player.harvestWebviewEl) {
       try {
         state.player.harvestWebviewEl.setAttribute('src', 'about:blank');
@@ -620,9 +648,16 @@
   }
 
   function buildRelayUrl(streamUrl, referer = '') {
-    // Via (b) documentada em server.js: GET /api/relay?u=<url>&r=<referer>
     const params = new URLSearchParams({ u: streamUrl });
     if (referer) params.set('r', referer);
+    // No APK Android usamos o mini-relay local em 127.0.0.1 dentro do MainActivity.java
+    if (hasAndroidHarvester()) {
+      try {
+        const base = String(window.PlasmaAndroidApp.getRelayBaseUrl() || '').replace(/\/$/, '');
+        if (base) return `${base}/relay?${params.toString()}`;
+      } catch {}
+    }
+    // No Electron usamos GET /api/relay?u=<url>&r=<referer> no server.js
     return `/api/relay?${params.toString()}`;
   }
 
@@ -756,7 +791,7 @@
 
   async function startHarvestPlayback(embedUrl, { resetTried = true, statusNote = '' } = {}) {
     const cleanUrl = String(embedUrl || '').trim();
-    if (!cleanUrl || !isElectron || !window.plasmaBridge?.onStreamCaptured) {
+    if (!cleanUrl || !hasNativeHarvester()) {
       return navigatePlayerToEmbed(cleanUrl);
     }
 
@@ -786,16 +821,23 @@
     $('playerLoadingBar').classList.remove('hidden');
 
     try {
-      const cleared = await window.plasmaBridge.clearCapturedStreams();
-      state.player.harvestCount = Number(cleared?.count || 0);
+      if (isElectron && window.plasmaBridge?.clearCapturedStreams) {
+        const cleared = await window.plasmaBridge.clearCapturedStreams();
+        state.player.harvestCount = Number(cleared?.count || 0);
+      } else if (hasAndroidHarvester()) {
+        window.PlasmaAndroidApp.clearCapturedStreams();
+        state.player.harvestCount = 0;
+      }
       renderHarvestChipUI();
     } catch {}
 
-    try {
-      const snap = await window.plasmaBridge.allowNavigation(cleanUrl, true);
-      state.adblock = { ...state.adblock, ...snap };
-      renderAdblockUI();
-    } catch {}
+    if (isElectron) {
+      try {
+        const snap = await window.plasmaBridge.allowNavigation(cleanUrl, true);
+        state.adblock = { ...state.adblock, ...snap };
+        renderAdblockUI();
+      } catch {}
+    }
 
     const viewport = $('playerViewport');
     viewport.innerHTML = `
@@ -839,53 +881,68 @@
       }
     };
 
-    state.player.harvestUnsub = window.plasmaBridge.onStreamCaptured(onCaptured);
-
-    // Webview oculto (1280x720 fora da tela, mudo e sem cliques) carrega o embed para o SPA resolver o .m3u8
-    const slot = $('playerHarvesterSlot');
-    if (!slot) {
-      stopHarvestSession({ clearSlot: true });
-      toast('Player próprio indisponível para este servidor');
-      return navigatePlayerToEmbed(cleanUrl);
+    if (isElectron && window.plasmaBridge?.onStreamCaptured) {
+      state.player.harvestUnsub = window.plasmaBridge.onStreamCaptured(onCaptured);
+      // Webview oculto (1280x720 fora da tela, mudo e sem cliques) carrega o embed para o SPA resolver o .m3u8
+      const slot = $('playerHarvesterSlot');
+      if (!slot) {
+        stopHarvestSession({ clearSlot: true });
+        toast('Player próprio indisponível para este servidor');
+        return navigatePlayerToEmbed(cleanUrl);
+      }
+      slot.innerHTML = '';
+      const wv = document.createElement('webview');
+      wv.id = 'playerHarvesterWebview';
+      wv.setAttribute('partition', 'persist:plasma-player');
+      wv.setAttribute('allowpopups', 'false');
+      wv.setAttribute('allowfullscreen', 'true');
+      wv.style.width = '1280px';
+      wv.style.height = '720px';
+      wv.addEventListener('dom-ready', () => {
+        try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
+      });
+      wv.addEventListener('did-fail-load', (e) => {
+        if (!state.player.harvestActive || e.errorCode === -3 || !e.isMainFrame) return;
+        tryNextHarvestServer('falhou ao carregar');
+      });
+      wv.addEventListener('did-stop-loading', () => {
+        try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
+        const tryAutoKick = () => {
+          if (!state.player.harvestActive || !wv.isConnected) return;
+          try {
+            const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : 0;
+            if (wcId) window.plasmaBridge.triggerAutoPlay(wcId, false).catch(() => {});
+          } catch {}
+        };
+        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 700));
+        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 2400));
+        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 5500));
+        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 9000));
+      });
+      slot.appendChild(wv);
+      state.player.harvestWebviewEl = wv;
+      wv.setAttribute('src', cleanUrl);
+    } else if (hasAndroidHarvester()) {
+      androidStreamListeners.add(onCaptured);
+      state.player.harvestUnsub = () => androidStreamListeners.delete(onCaptured);
+      try {
+        window.PlasmaAndroidApp.startHarvest(cleanUrl);
+      } catch {
+        stopHarvestSession({ clearSlot: true });
+        return navigatePlayerToEmbed(cleanUrl);
+      }
     }
-    slot.innerHTML = '';
-    const wv = document.createElement('webview');
-    wv.id = 'playerHarvesterWebview';
-    wv.setAttribute('partition', 'persist:plasma-player');
-    wv.setAttribute('allowpopups', 'false');
-    wv.setAttribute('allowfullscreen', 'true');
-    wv.style.width = '1280px';
-    wv.style.height = '720px';
-    wv.addEventListener('dom-ready', () => {
-      try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
-    });
-    wv.addEventListener('did-fail-load', (e) => {
-      if (!state.player.harvestActive || e.errorCode === -3 || !e.isMainFrame) return;
-      tryNextHarvestServer('falhou ao carregar');
-    });
-    wv.addEventListener('did-stop-loading', () => {
-      try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
-      const tryAutoKick = () => {
-        if (!state.player.harvestActive || !wv.isConnected) return;
-        try {
-          const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : 0;
-          if (wcId) window.plasmaBridge.triggerAutoPlay(wcId, false).catch(() => {});
-        } catch {}
-      };
-      state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 700));
-      state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 2400));
-      state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 5500));
-      state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 9000));
-    });
-    slot.appendChild(wv);
-    state.player.harvestWebviewEl = wv;
-    wv.setAttribute('src', cleanUrl);
 
     // Timeout rápido (12s por servidor): sem .m3u8 -> tenta automaticamente o próximo servidor
     state.player.harvestTimer = setTimeout(async () => {
       if (!state.player.open || !state.player.harvestActive || state.player.currentUrl !== cleanUrl) return;
       try {
-        const snap = await window.plasmaBridge.getCapturedStreams();
+        let snap = null;
+        if (isElectron && window.plasmaBridge?.getCapturedStreams) {
+          snap = await window.plasmaBridge.getCapturedStreams();
+        } else if (hasAndroidHarvester()) {
+          snap = JSON.parse(window.PlasmaAndroidApp.getCapturedStreams() || '{"count":0,"streams":[]}');
+        }
         if (snap?.streams?.length) {
           state.player.harvestCount = snap.count;
           renderHarvestChipUI();
@@ -1088,7 +1145,7 @@
   }
 
   async function navigatePlayerTo(url) {
-    if (state.player.harvestMode && isElectron && state.player.item?.tmdbId) {
+    if (state.player.harvestMode && hasNativeHarvester() && state.player.item?.tmdbId) {
       return startHarvestPlayback(url);
     }
     return navigatePlayerToEmbed(url);
@@ -2434,7 +2491,7 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
     const playCurrent = async () => {
-      if (state.player.harvestMode && isElectron && window.plasmaBridge?.onStreamCaptured) {
+      if (state.player.harvestMode && hasNativeHarvester()) {
         state.player.harvestTried = new Set();
         const preferred = pickNextHarvestServerId();
         if (preferred) {
@@ -4531,12 +4588,33 @@
       loadNotifications();
     };
 
-    // Modo Colheita (player próprio com hls.js)
+    // Notificação automática para APKs Android desatualizados (< v2.8.0)
+    (function checkAndroidAppUpdate() {
+      if (!isPlasmaAndroidApp) return;
+      let installedVer = '2.6.0';
+      try {
+        if (window.PlasmaAndroidApp && typeof window.PlasmaAndroidApp.getVersion === 'function') {
+          installedVer = String(window.PlasmaAndroidApp.getVersion() || '2.6.0');
+        }
+      } catch {}
+      if (compareSemver(installedVer, LATEST_ANDROID_VERSION) < 0) {
+        const banner = $('appUpdateBanner');
+        const desc = $('appUpdateDesc');
+        const dismiss = $('btnAppUpdateDismiss');
+        if (desc) {
+          desc.textContent = `Sua versão é v${installedVer}. Atualize para v${LATEST_ANDROID_VERSION} para ter o Player Próprio sem anúncios!`;
+        }
+        banner?.classList.remove('hidden');
+        if (dismiss) dismiss.onclick = () => banner?.classList.add('hidden');
+      }
+    })();
+
+    // Modo Colheita (player próprio com hls.js — Electron e APK Android v2.8.0+)
     renderHarvestChipUI();
     const harvestBtn = $('btnHarvestMode');
     if (harvestBtn) {
       harvestBtn.onclick = () => {
-        if (!isElectron) return toast('Modo Próprio disponível apenas no app Electron.');
+        if (!hasNativeHarvester()) return toast('Atualize o app para usar o Modo Próprio.');
         state.player.harvestMode = !state.player.harvestMode;
         renderHarvestChipUI();
         if (state.player.open && state.player.item?.tmdbId) {

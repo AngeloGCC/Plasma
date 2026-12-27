@@ -11,10 +11,22 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=56" />
+  <link rel="stylesheet" href="./styles.css?v=57" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
+
+  <!-- Aviso automático de atualização para APKs Android desatualizados (< v2.8.0) -->
+  <div id="appUpdateBanner" class="app-update-banner hidden" role="alert">
+    <div class="app-update-text">
+      <strong id="appUpdateTitle">Nova versão do Plasma disponível (v2.8.0)</strong>
+      <span id="appUpdateDesc">Atualize o app Android para ativar o Player Próprio sem anúncios.</span>
+    </div>
+    <div class="app-update-actions">
+      <a id="btnAppUpdateDownload" class="btn btn-accent btn-sm" href="./Plasma-Android.apk" download="Plasma-Android.apk">↓ Atualizar agora</a>
+      <button type="button" id="btnAppUpdateDismiss" class="btn btn-glass btn-sm" aria-label="Fechar aviso">✕</button>
+    </div>
+  </div>
 
   <!-- Tela de Login Ultra-Simplificada (Obrigatória antes de ver qualquer coisa) -->
   <div id="authGate" class="auth-gate">
@@ -951,7 +963,7 @@
           <div class="dl-app-icon">🤖</div>
           <h3>Android</h3>
           <p class="muted small">APK nativo com tela cheia, escudo anti-pornô/anúncios e atualização automática (OTA).</p>
-          <a class="btn btn-accent btn-sm dl-app-btn" href="./Plasma-Android.apk" download="Plasma-Android.apk">↓ Baixar APK (v2.7.1)</a>
+          <a class="btn btn-accent btn-sm dl-app-btn" href="./Plasma-Android.apk" download="Plasma-Android.apk">↓ Baixar APK (v2.8.0)</a>
         </div>
 
         <div class="dl-app-card">
@@ -1057,7 +1069,7 @@
   <div id="playerHarvesterSlot" class="player-harvester-slot" aria-hidden="true"></div>
 
   <script src="./vendor/hls.light.min.js"></script>
-  <script src="./cloudAdapter.js?v=56"></script>
-  <script src="./app.js?v=56"></script>
+  <script src="./cloudAdapter.js?v=57"></script>
+  <script src="./app.js?v=57"></script>
 </body>
 </html>
