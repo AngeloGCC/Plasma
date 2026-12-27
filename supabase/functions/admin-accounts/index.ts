@@ -38,15 +38,33 @@ Deno.serve(async (req) => {
   const { data: userData, error: userErr } = await callerClient.auth.getUser();
   if (userErr || !userData?.user) return json({ error: 'Sessão inválida.' }, 401);
 
-  const adminClient = createClient(supabaseUrl, serviceKey);
-  const { data: callerAcc } = await adminClient
+  const adminClient = createClient(supabaseUrl, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+
+  // Checa permissão usando o próprio JWT do usuário (respeita RLS accounts_self_or_admin_read)
+  const { data: callerAcc, error: callerAccErr } = await callerClient
     .from('accounts')
     .select('id, role, active')
     .eq('id', userData.user.id)
-    .single();
+    .maybeSingle();
 
+  if (callerAccErr) {
+    return json({ error: `Erro ao verificar permissão Admin: ${callerAccErr.message}` }, 500);
+  }
   if (!callerAcc || callerAcc.role !== 'admin' || !callerAcc.active) {
-    return json({ error: 'Acesso restrito ao administrador.' }, 403);
+    // Fallback com service_role caso RLS impeça leitura direta
+    const { data: srvAcc, error: srvErr } = await adminClient
+      .from('accounts')
+      .select('id, role, active')
+      .eq('id', userData.user.id)
+      .maybeSingle();
+    if (srvErr) {
+      return json({ error: `Erro service_role ao ler conta: ${srvErr.message}` }, 500);
+    }
+    if (!srvAcc || srvAcc.role !== 'admin' || !srvAcc.active) {
+      return json({ error: `Acesso restrito ao administrador. (role=${srvAcc?.role || 'none'}, active=${srvAcc?.active ?? 'none'})` }, 403);
+    }
   }
 
   try {
@@ -122,8 +140,8 @@ Deno.serve(async (req) => {
       if (!id) return json({ error: 'ID obrigatório.' }, 400);
       const updates: Record<string, unknown> = {};
       if (body.displayName !== undefined) updates.display_name = String(body.displayName).trim().slice(0, 40);
-      if (body.active !== undefined && id !== callerAcc.id) updates.active = Boolean(body.active);
-      if (body.role !== undefined && id !== callerAcc.id) updates.role = body.role === 'admin' ? 'admin' : 'user';
+      if (body.active !== undefined && id !== userData.user.id) updates.active = Boolean(body.active);
+      if (body.role !== undefined && id !== userData.user.id) updates.role = body.role === 'admin' ? 'admin' : 'user';
       if (body.password && String(body.password).trim().length >= 6) {
         const pw = String(body.password).trim();
         await adminClient.auth.admin.updateUserById(id, { password: pw });
@@ -139,7 +157,7 @@ Deno.serve(async (req) => {
     if (req.method === 'DELETE') {
       const id = String(body.id || '').trim();
       if (!id) return json({ error: 'ID obrigatório.' }, 400);
-      if (id === callerAcc.id) return json({ error: 'Você não pode excluir sua própria conta Admin.' }, 400);
+      if (id === userData.user.id) return json({ error: 'Você não pode excluir sua própria conta Admin.' }, 400);
       const { error } = await adminClient.auth.admin.deleteUser(id);
       if (error) return json({ error: error.message }, 400);
       return json({ ok: true });
