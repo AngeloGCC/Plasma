@@ -998,7 +998,9 @@ ipcMain.handle('plasma:player-inject-bar', async (_event, { webContentsId } = {}
         const isVisibleCtrl = (el) => {
           if (!el || !el.getBoundingClientRect) return false;
           const r = el.getBoundingClientRect();
-          return r.width >= 16 && r.width <= 120 && r.height >= 16 && r.height <= 90 && r.bottom >= vh * 0.55;
+          // Aceita controles mesmo quando a barra do player está temporariamente auto-oculta (opacity:0 / fora da viewport)
+          if (r.width === 0 && r.height === 0) return Boolean(el.id || el.className);
+          return r.width >= 14 && r.width <= 140 && r.height >= 14 && r.height <= 100 && r.bottom >= vh * 0.45;
         };
 
         const findBtn = (selectors, textRe) => {

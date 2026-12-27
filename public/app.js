@@ -53,8 +53,16 @@
       id: 'vidlink',
       label: 'Vidlink',
       origin: 'https://vidlink.pro/',
-      movie: (id) => `https://vidlink.pro/movie/${id}?autoplay=true`,
-      tv: (id, s, e) => `https://vidlink.pro/tv/${id}/${s}/${e}?autoplay=true`,
+      movie: (id, sub, subFile, subLabel) => {
+        const p = new URLSearchParams({ autoplay: 'true' });
+        if (subFile) { p.set('sub_file', subFile); p.set('sub_label', subLabel || 'Português'); }
+        return `https://vidlink.pro/movie/${id}?${p.toString()}`;
+      },
+      tv: (id, s, e, sub, subFile, subLabel) => {
+        const p = new URLSearchParams({ autoplay: 'true' });
+        if (subFile) { p.set('sub_file', subFile); p.set('sub_label', subLabel || 'Português'); }
+        return `https://vidlink.pro/tv/${id}/${s}/${e}?${p.toString()}`;
+      },
     },
     {
       id: 'multiembed',
@@ -569,10 +577,18 @@
       } catch {}
     };
 
-    const runBarInject = () => {
+    const runBarInject = async () => {
       if (!state.player.open || state.player.currentUrl !== targetUrl) return;
       const wcId = getActiveWebviewId();
-      if (wcId) window.plasmaBridge.injectPlayerBarControls(wcId).catch(() => {});
+      if (!wcId) return;
+      try {
+        const r = await window.plasmaBridge.injectPlayerBarControls(wcId);
+        if (r?.injected) {
+          // Na versão Electron desktop, oculta os botões extras do topo quando CC e ♫ já estão dentro da barra do player
+          $('btnPlayerAudio')?.classList.add('hidden');
+          $('btnPlayerCaptions')?.classList.add('hidden');
+        }
+      } catch {}
     };
 
     // Verificação automática de saúde para pular servidor quebrado/com challenge
@@ -599,9 +615,11 @@
 
     state.player.autoPlayTimers.push(setTimeout(runAutoPlay, 700));
     state.player.autoPlayTimers.push(setTimeout(runAutoPlay, 2000));
-    state.player.autoPlayTimers.push(setTimeout(runBarInject, 1500));
-    state.player.autoPlayTimers.push(setTimeout(runBarInject, 3600));
-    state.player.autoPlayTimers.push(setTimeout(runBarInject, 7000));
+    state.player.autoPlayTimers.push(setTimeout(runBarInject, 1200));
+    state.player.autoPlayTimers.push(setTimeout(runBarInject, 3000));
+    state.player.autoPlayTimers.push(setTimeout(runBarInject, 5500));
+    state.player.autoPlayTimers.push(setTimeout(runBarInject, 9000));
+    state.player.autoPlayTimers.push(setTimeout(runBarInject, 14000));
 
     state.player.healthTimers.push(setTimeout(() => runHealthCheck(false), 4500));
     state.player.healthTimers.push(setTimeout(() => runHealthCheck(true), 11500));
@@ -784,8 +802,32 @@
   function buildEmbedUrl(serverId, item, season, episode) {
     const srv = EMBED_SERVERS.find((s) => s.id === serverId) || EMBED_SERVERS[0];
     const subHint = state.player.activeSubLang && state.player.activeSubLang !== 'off' ? state.player.activeSubLang.slice(0, 2) : '';
-    if (item.type === 'movie') return srv.movie(item.tmdbId, subHint);
-    return srv.tv(item.tmdbId, season, episode, subHint);
+    const subFile = state.player.activeSubUrl || '';
+    const subLabel = state.player.activeSubLabel && state.player.activeSubLabel !== 'Off' ? state.player.activeSubLabel : '';
+    if (item.type === 'movie') return srv.movie(item.tmdbId, subHint, subFile, subLabel);
+    return srv.tv(item.tmdbId, season, episode, subHint, subFile, subLabel);
+  }
+
+  function applyVttToNativeVideo(vttText, label = 'Legenda', lang = 'pt') {
+    const video = state.player.nativeVideoEl;
+    if (!video) return false;
+    video.querySelectorAll('track[data-plasma-ext="1"]').forEach((t) => t.remove());
+    Array.from(video.textTracks || []).forEach((t) => { t.mode = 'disabled'; });
+    if (!vttText) return true;
+    const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt;charset=utf-8' }));
+    const tr = document.createElement('track');
+    tr.dataset.plasmaExt = '1';
+    tr.kind = 'subtitles';
+    tr.label = label;
+    tr.srclang = lang;
+    tr.src = blobUrl;
+    tr.default = true;
+    video.appendChild(tr);
+    setTimeout(() => {
+      const tracks = video.textTracks;
+      if (tracks && tracks.length) tracks[tracks.length - 1].mode = 'showing';
+    }, 120);
+    return true;
   }
 
   // ---------- Menus integrados à barra única do player: Audio Language & Captions ----------
@@ -964,8 +1006,15 @@
             return;
           }
           toast(`Preferência salva (${lang.label}). Tente outro servidor caso este não tenha a dublagem.`);
-        } else {
+        } else if (state.player.kind === 'native' && state.player.nativeVideoEl?.audioTracks?.length) {
+          const code2 = lang.code.slice(0, 2).toLowerCase();
+          for (const tr of state.player.nativeVideoEl.audioTracks) {
+            tr.enabled = String(tr.language || '').toLowerCase().startsWith(code2);
+          }
           toast(`Idioma de áudio: ${lang.label}`, 'success');
+        } else {
+          closeModal('audioPopover');
+          toast(`Preferência de áudio salva (${lang.label}). Se o servidor atual não tiver dublagem, troque em Servidores ▾.`, 'success');
         }
       };
     });
@@ -1020,10 +1069,14 @@
       state.player.activeSubKey = 'off';
       state.player.activeSubLabel = 'Off';
       state.player.activeSubVtt = '';
+      state.player.activeSubUrl = '';
+      state.player.activeSubLang = 'off';
       localStorage.setItem('plasma_pref_sub_lang', 'off');
       const wcId = getActiveWebviewId();
       if (isElectron && wcId) await window.plasmaBridge.setPlayerSubtitleTrack(wcId, { mode: 'off' });
+      else if (state.player.kind === 'native') applyVttToNativeVideo('');
       renderCaptionsPopover();
+      closeModal('captionsPopover');
       toast('Legendas desativadas.');
     };
 
@@ -1070,6 +1123,7 @@
           state.player.activeSubKey = `ext:${sub.id}`;
           state.player.activeSubLabel = sub.label;
           state.player.activeSubVtt = vttText;
+          state.player.activeSubUrl = sub.url;
           state.player.activeSubLang = sub.code || 'pt';
           localStorage.setItem('plasma_pref_sub_lang', state.player.activeSubLang);
 
@@ -1084,9 +1138,20 @@
               cueStyle: state.prefs.subStyle,
             });
             renderCaptionsPopover();
+            closeModal('captionsPopover');
             toast(applied?.ok ? `Legenda ${sub.label} ativada!` : `Legenda ${sub.label} pronta.`, 'success');
-          } else {
+          } else if (state.player.kind === 'native') {
+            applyVttToNativeVideo(vttText, sub.label, sub.code || 'pt');
             renderCaptionsPopover();
+            closeModal('captionsPopover');
+            toast(`Legenda ${sub.label} ativada!`, 'success');
+          } else {
+            // No Android APK / Web: aplica legenda automaticamente recarregando o embed com parâmetro de idioma (ou sub_file no Vidlink)
+            renderCaptionsPopover();
+            closeModal('captionsPopover');
+            const target = buildEmbedUrl(state.player.serverId, state.player.item, state.player.season, state.player.episode);
+            navigatePlayerTo(target);
+            toast(`Legenda ${sub.label} solicitada no servidor! (Dica: Vidsrc, Vidfast e Vidlink aplicam automático)`, 'success');
           }
         } catch (err) {
           toast(err.message);
@@ -1667,6 +1732,8 @@
     $('playerEpisodePicker').innerHTML = '';
     $('playerEpisodesDrawer').classList.add('hidden');
     $('btnPlayerDownload').classList.add('hidden');
+    $('btnPlayerAudio')?.classList.remove('hidden');
+    $('btnPlayerCaptions')?.classList.remove('hidden');
     updatePlayerWatchlistBtn();
     updatePlayerWatchedBtn();
     renderPlayerServers();
@@ -3274,7 +3341,7 @@
       };
     });
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('.track-popover')) closeAllTrackPopovers();
+      if (!e.target.closest('.track-popover') && !e.target.closest('.modal-card')) closeAllTrackPopovers();
     });
     $('btnRefreshTracksAudio').onclick = () => {
       detectLiveTracks(false);
@@ -3307,7 +3374,10 @@
             language: 'pt',
             vttText: txt,
             delaySec: state.player.subDelay,
+            cueStyle: state.prefs.subStyle,
           });
+        } else if (state.player.kind === 'native') {
+          applyVttToNativeVideo(txt, state.player.activeSubLabel, 'pt');
         }
         renderCaptionsPopover();
         toast(`Legenda local carregada: ${state.player.activeSubLabel}`, 'success');
@@ -3500,12 +3570,24 @@
       loadNotifications();
     };
 
-    // Seletor de servidores (abre como modal centralizado — sempre visível no celular e PC)
+    // Seletor de servidores, Áudio e Legendas (modais centralizados — funcionam no PC, Android e iPhone)
     $('btnServerMenu').onclick = (e) => {
       e.stopPropagation();
       closeAllTrackPopovers();
       renderPlayerServers();
       openModal('serverPopover');
+    };
+    $('btnPlayerAudio').onclick = (e) => {
+      e.stopPropagation();
+      closeAllTrackPopovers();
+      detectLiveTracks(false);
+      openModal('audioPopover');
+    };
+    $('btnPlayerCaptions').onclick = (e) => {
+      e.stopPropagation();
+      closeAllTrackPopovers();
+      detectLiveTracks(false);
+      openModal('captionsPopover');
     };
 
     // Alterar senha de acesso (mín. 6 caracteres)
