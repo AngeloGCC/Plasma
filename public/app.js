@@ -339,8 +339,10 @@
     const res = await fetch(fullUrl, reqOpts);
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && data.requireAuth && !url.includes('/api/auth/login')) {
-      setAuthToken('');
-      showAuthGate();
+      if (!window.plasmaCloud?.enabled) {
+        setAuthToken('');
+        showAuthGate();
+      }
       throw new Error(data.error || 'Sessão expirada.');
     }
     if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);

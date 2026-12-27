@@ -212,9 +212,9 @@
     const profileId = Number(headers['x-profile-id'] || localStorage.getItem('plasma_profile_id') || 0);
     const body = typeof opts.body === 'string' ? JSON.parse(opts.body || '{}') : opts.body || {};
 
-    // Downloads locais continuam indo ao server.js local no Electron
-    if (pathname.startsWith('/api/downloads') && window.plasmaBridge?.isElectron) {
-      return null; // null = fallback para fetch local
+    // Downloads locais ainda não usam auth Supabase no server.js local
+    if (pathname.startsWith('/api/downloads')) {
+      return [];
     }
 
     // ---------- AUTH ----------

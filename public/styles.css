@@ -1617,7 +1617,7 @@ input[type="range"] {
   position: fixed;
   inset: 0;
   z-index: 300;
-  background: radial-gradient(circle at top, rgba(139, 92, 246, 0.22), var(--bg) 62%);
+  background: radial-gradient(circle at top, #1f1438 0%, #06060a 62%);
   display: flex;
   align-items: center;
   justify-content: center;
