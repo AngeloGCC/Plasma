@@ -134,6 +134,7 @@ mkdir -p "$(dirname "$MAIN_JAVA")"
 cat > "$MAIN_JAVA" <<'EOF'
 package com.plasma.streaming;
 
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
 import android.net.Uri;
@@ -167,14 +168,47 @@ public class MainActivity extends BridgeActivity {
     private static final Set<String> BLOCKED_DOMAINS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static volatile boolean shieldLoaded = false;
 
-    // Bloqueio instantâneo desde o milissegundo 0 (redes adultas, pornografia, popunders, apostas e redirecionadores)
+    // Bloqueio instantâneo desde o milissegundo 0 (redes adultas, pornografia, popunders, apostas, golpes SMS e redirecionadores)
     private static final Pattern INSTANT_SHIELD_RE = Pattern.compile(
-        "(popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclck|onclickmega|clickfuse|clickadu|clksite|adsco|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\\.com|tigrinho|cassino|casino|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|popunder|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)",
+        "(yourbestplace\\.top|pulsevideo|\\/click[/?]|popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclck|onclickmega|clickfuse|clickadu|clksite|adsco|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\\.com|tigrinho|cassino|casino|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|popunder|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)",
         Pattern.CASE_INSENSITIVE
     );
 
     private View customFullscreenView = null;
     private WebChromeClient.CustomViewCallback customFullscreenCallback = null;
+
+    // TRAVA DE NÍVEL DE SISTEMA (Android OS): impede fisicamente que qualquer anúncio/player abra o Chrome ou outro app!
+    private boolean isBlockedExternalIntent(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action) || "android.intent.action.VIEW".equals(action)) {
+            Uri data = intent.getData();
+            if (data == null) return true;
+            String host = data.getHost() != null ? data.getHost().toLowerCase() : "";
+            String path = data.getPath() != null ? data.getPath() : "";
+            // Permite apenas abrir links oficiais de download do próprio Plasma
+            if (host.equals("github.com") && path.startsWith("/AngeloGCC/Plasma")) {
+                return false;
+            }
+            if (host.equals("angelogcc.github.io") && path.endsWith(".apk")) {
+                return false;
+            }
+            return true; // BLOQUEIA 100% dos redirecionamentos para Chrome / sites de anúncio!
+        }
+        return false;
+    }
+
+    @Override
+    public void startActivity(Intent intent) {
+        if (isBlockedExternalIntent(intent)) return;
+        super.startActivity(intent);
+    }
+
+    @Override
+    public void startActivity(Intent intent, Bundle options) {
+        if (isBlockedExternalIntent(intent)) return;
+        super.startActivity(intent, options);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -193,6 +227,7 @@ public class MainActivity extends BridgeActivity {
             ws.setSupportMultipleWindows(true);
             ws.setJavaScriptCanOpenWindowsAutomatically(false);
             ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+            ws.setUserAgentString(ws.getUserAgentString() + " PlasmaAndroidApp/2.7");
 
             // Escudo nativo blindado: usa getBridge().setWebViewClient para Capacitor nunca sobrescrever
             getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
@@ -391,8 +426,8 @@ EOF
 
 # Incrementa versionCode para permitir atualizar por cima do APK antigo sem desinstalar
 if [ -f "$MOBILE_DIR/android/app/build.gradle" ]; then
-  sed -i 's/versionCode [0-9]\+/versionCode 2/' "$MOBILE_DIR/android/app/build.gradle"
-  sed -i 's/versionName "[^"]*"/versionName "2.6.0"/' "$MOBILE_DIR/android/app/build.gradle"
+  sed -i 's/versionCode [0-9]\+/versionCode 3/' "$MOBILE_DIR/android/app/build.gradle"
+  sed -i 's/versionName "[^"]*"/versionName "2.7.0"/' "$MOBILE_DIR/android/app/build.gradle"
 fi
 
 printf "sdk.dir=%s\n" "$SDK_DIR" > "$MOBILE_DIR/android/local.properties"

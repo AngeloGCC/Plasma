@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=50" />
+  <link rel="stylesheet" href="./styles.css?v=51" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -164,6 +164,12 @@
           <div class="seg-track" data-seg="main" style="flex:0.84;" title="Conteúdo"><span class="seg-fill" id="segFillMain"></span></div>
           <div class="seg-track" data-seg="outro" style="flex:0.08;" title="Créditos / Outro"><span class="seg-fill" id="segFillOutro"></span></div>
         </div>
+      </div>
+
+      <!-- Dica discreta para quem está no navegador comum (oculta no App Android v2.7 e no Electron Desktop) -->
+      <div id="browserShieldTip" class="browser-shield-tip hidden">
+        <span>🛡 Usando pelo navegador? Para <strong>zero redirecionamentos e zero anúncios</strong>, use o App Plasma ou DNS <code>family.adguard-dns.com</code>.</span>
+        <button type="button" id="btnBrowserTipApps" class="btn btn-glass btn-sm">📲 Baixar App</button>
       </div>
 
       <!-- Lista de Episódios / Partes -->
@@ -799,7 +805,7 @@
           <div class="dl-app-icon">🤖</div>
           <h3>Android</h3>
           <p class="muted small">APK nativo com tela cheia, escudo anti-pornô/anúncios e atualização automática (OTA).</p>
-          <a class="btn btn-accent btn-sm dl-app-btn" href="./Plasma-Android.apk" download="Plasma-Android.apk">↓ Baixar APK (v2.6)</a>
+          <a class="btn btn-accent btn-sm dl-app-btn" href="./Plasma-Android.apk" download="Plasma-Android.apk">↓ Baixar APK (v2.7)</a>
         </div>
 
         <div class="dl-app-card">
@@ -850,7 +856,7 @@
   <!-- Toast de notificações -->
   <div id="toastContainer" class="toast-container"></div>
 
-  <script src="./cloudAdapter.js?v=50"></script>
-  <script src="./app.js?v=50"></script>
+  <script src="./cloudAdapter.js?v=51"></script>
+  <script src="./app.js?v=51"></script>
 </body>
 </html>

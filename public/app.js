@@ -2,6 +2,7 @@
 
 (() => {
   const isElectron = Boolean(window.plasmaBridge?.isElectron);
+  const isPlasmaAndroidApp = /PlasmaAndroidApp\//i.test(navigator.userAgent || '');
 
   const AUDIO_LANGUAGES = [
     { code: 'auto', label: 'Original (Auto)', short: 'Original' },
@@ -3690,6 +3691,10 @@
     // Downloads multiplataforma (Android, Apple, Linux, Windows, Web)
     $('btnOpenDownloadsAuth').onclick = () => openModal('downloadAppsModal');
     $('btnOpenDownloadsSettings').onclick = () => openModal('downloadAppsModal');
+    $('btnBrowserTipApps').onclick = () => openModal('downloadAppsModal');
+    if (!isElectron && !isPlasmaAndroidApp) {
+      $('browserShieldTip')?.classList.remove('hidden');
+    }
     $('btnAppleInstallTip').onclick = () => {
       alert(
         'Instalar no iPhone / iPad / Mac:\n\n' +
