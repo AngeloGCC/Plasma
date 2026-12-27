@@ -193,8 +193,8 @@ public class MainActivity extends BridgeActivity {
             ws.setJavaScriptCanOpenWindowsAutomatically(false);
             ws.setCacheMode(WebSettings.LOAD_DEFAULT);
 
-            // Escudo nativo: intercepta e bloqueia TODOS os domínios de pornografia/anúncios adultos e redirects
-            wv.setWebViewClient(new BridgeWebViewClient(getBridge()) {
+            // Escudo nativo blindado: usa getBridge().setWebViewClient para Capacitor nunca sobrescrever
+            getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                     if (request != null && request.getUrl() != null && isBlockedUri(request.getUrl())) {
@@ -215,7 +215,7 @@ public class MainActivity extends BridgeActivity {
                     if (request == null || request.getUrl() == null) return true;
                     Uri uri = request.getUrl();
                     String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
-                    // Bloqueia esquemas de sequestro (intent://, market://, etc.)
+                    // Bloqueia esquemas de sequestro (intent://, market://, tel:, etc.)
                     if (!"https".equals(scheme) && !"http".equals(scheme)) {
                         return true;
                     }
@@ -226,16 +226,32 @@ public class MainActivity extends BridgeActivity {
                     // Navegação do frame principal: só permite ficar no próprio Plasma (ou GitHub Releases para baixar)
                     if (request.isForMainFrame()) {
                         if (host.equals("angelogcc.github.io") || host.equals("localhost") || host.equals("127.0.0.1")) {
-                            return false; // Carrega dentro do app
+                            return false;
                         }
                         if (host.equals("github.com") && uri.getPath() != null && uri.getPath().startsWith("/AngeloGCC/Plasma/releases")) {
-                            return super.shouldOverrideUrlLoading(view, request); // Permite abrir download oficial
+                            return super.shouldOverrideUrlLoading(view, request);
                         }
-                        // Bloqueia SILENCIOSAMENTE qualquer tentativa de anúncio sequestrar o app ou abrir o Chrome!
+                        // Bloqueia SILENCIOSAMENTE qualquer tentativa de anúncio sequestrar o app, abrir tela cinza ou abrir o Chrome!
                         return true;
                     }
-                    // Subframe (iframe do player): nunca abre navegador externo; ou fica no iframe ou é bloqueado acima
+                    // Subframe (iframe do player): bloqueia cliques-sequestro (hasGesture) para fora de domínios de vídeo conhecidos
+                    if (request.hasGesture() && !isAllowedPlayerHost(host)) {
+                        return true;
+                    }
                     return false;
+                }
+
+                @SuppressWarnings("deprecation")
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                    if (url == null) return true;
+                    Uri uri = Uri.parse(url);
+                    if (isBlockedUri(uri)) return true;
+                    String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
+                    if (host.equals("angelogcc.github.io") || host.equals("localhost") || host.equals("127.0.0.1")) {
+                        return false;
+                    }
+                    return true;
                 }
             });
 
@@ -296,6 +312,27 @@ public class MainActivity extends BridgeActivity {
         }).start();
     }
 
+    private boolean isAllowedPlayerHost(String host) {
+        if (host == null || host.isEmpty()) return false;
+        return host.endsWith("angelogcc.github.io")
+            || host.endsWith("vidsrc.sh")
+            || host.endsWith("vidsrc.net")
+            || host.endsWith("vidsrc.to")
+            || host.endsWith("vidsrc.me")
+            || host.endsWith("vidsrc.pro")
+            || host.endsWith("vidlink.pro")
+            || host.endsWith("vidfast.vc")
+            || host.endsWith("vidfast.pro")
+            || host.endsWith("vidrock.net")
+            || host.endsWith("vidnest.fun")
+            || host.endsWith("multiembed.mov")
+            || host.endsWith("archive.org")
+            || host.endsWith("supabase.co")
+            || host.endsWith("themoviedb.org")
+            || host.contains("cloudnestra")
+            || host.contains("stellarconductor");
+    }
+
     private boolean isBlockedUri(Uri uri) {
         if (uri == null) return false;
         String url = uri.toString();
@@ -347,6 +384,12 @@ public class MainActivity extends BridgeActivity {
     }
 }
 EOF
+
+# Incrementa versionCode para permitir atualizar por cima do APK antigo sem desinstalar
+if [ -f "$MOBILE_DIR/android/app/build.gradle" ]; then
+  sed -i 's/versionCode [0-9]\+/versionCode 2/' "$MOBILE_DIR/android/app/build.gradle"
+  sed -i 's/versionName "[^"]*"/versionName "2.6.0"/' "$MOBILE_DIR/android/app/build.gradle"
+fi
 
 printf "sdk.dir=%s\n" "$SDK_DIR" > "$MOBILE_DIR/android/local.properties"
 
