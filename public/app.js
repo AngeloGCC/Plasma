@@ -50,6 +50,35 @@
 
   // Servidores limpos verificados (failover automático para DNS bloqueado em 4G/5G/Wi-Fi)
   const EMBED_SERVERS = [
+    // Servidores dedicados a ANIME (usam anilistId direto — separam áudio original SUB de DUB)
+    {
+      id: 'megaplay_sub',
+      label: 'MegaPlay Anime (Original SUB)',
+      origin: 'https://megaplay.buzz/',
+      animeOnly: true,
+      animeUrl: (anilistId, ep = 1) => `https://megaplay.buzz/stream/ani/${anilistId}/${ep}/sub`,
+    },
+    {
+      id: 'vidnest_ani_sub',
+      label: 'Vidnest Anime (Original SUB)',
+      origin: 'https://vidnest.fun/',
+      animeOnly: true,
+      animeUrl: (anilistId, ep = 1) => `https://vidnest.fun/anime/${anilistId}/${ep}/sub`,
+    },
+    {
+      id: 'megaplay_dub',
+      label: 'MegaPlay Anime (DUB)',
+      origin: 'https://megaplay.buzz/',
+      animeOnly: true,
+      animeUrl: (anilistId, ep = 1) => `https://megaplay.buzz/stream/ani/${anilistId}/${ep}/dub`,
+    },
+    {
+      id: 'vidnest_ani_dub',
+      label: 'Vidnest Anime (DUB)',
+      origin: 'https://vidnest.fun/',
+      animeOnly: true,
+      animeUrl: (anilistId, ep = 1) => `https://vidnest.fun/anime/${anilistId}/${ep}/dub`,
+    },
     {
       id: 'vidsrc',
       label: 'Vidsrc',
@@ -1019,11 +1048,12 @@
 
     clearAudioSearchTimers(as);
 
+    const available = getServersForItem(state.player.item);
     const ordered = [];
     for (const id of HARVEST_PRIORITY) {
-      if (EMBED_SERVERS.some((s) => s.id === id)) ordered.push(id);
+      if (available.some((s) => s.id === id)) ordered.push(id);
     }
-    for (const s of EMBED_SERVERS) {
+    for (const s of available) {
       if (!ordered.includes(s.id)) ordered.push(s.id);
     }
     const nextId = ordered.find((id) => !as.tried.has(id));
@@ -1104,15 +1134,30 @@
     return true;
   }
 
+  function getServersForItem(item) {
+    const hasAniList = Boolean(item && Number(item.anilistId) > 0);
+    if (hasAniList) {
+      return EMBED_SERVERS;
+    }
+    return EMBED_SERVERS.filter((s) => !s.animeOnly);
+  }
+
   function pickNextHarvestServerId() {
+    const available = getServersForItem(state.player.item);
     const ordered = [];
-    if (state.player.harvestWinnerId && EMBED_SERVERS.some((s) => s.id === state.player.harvestWinnerId)) {
+    const hasAniList = Boolean(state.player.item && Number(state.player.item.anilistId) > 0);
+    if (hasAniList) {
+      for (const id of ['megaplay_sub', 'vidnest_ani_sub']) {
+        if (available.some((s) => s.id === id)) ordered.push(id);
+      }
+    }
+    if (state.player.harvestWinnerId && available.some((s) => s.id === state.player.harvestWinnerId) && !ordered.includes(state.player.harvestWinnerId)) {
       ordered.push(state.player.harvestWinnerId);
     }
     for (const id of HARVEST_PRIORITY) {
-      if (!ordered.includes(id) && EMBED_SERVERS.some((s) => s.id === id)) ordered.push(id);
+      if (!ordered.includes(id) && available.some((s) => s.id === id)) ordered.push(id);
     }
-    for (const s of EMBED_SERVERS) {
+    for (const s of available) {
       if (!ordered.includes(s.id)) ordered.push(s.id);
     }
     return ordered.find((id) => !state.player.harvestTried.has(id)) || '';
@@ -2038,7 +2083,11 @@
   }
 
   function buildEmbedUrl(serverId, item, season, episode) {
-    const srv = EMBED_SERVERS.find((s) => s.id === serverId) || EMBED_SERVERS[0];
+    const available = getServersForItem(item);
+    const srv = available.find((s) => s.id === serverId) || available[0] || EMBED_SERVERS[0];
+    if (srv.animeOnly && srv.animeUrl && Number(item?.anilistId) > 0) {
+      return srv.animeUrl(Number(item.anilistId), Math.max(1, Number(episode || 1)));
+    }
     const subHint = state.player.activeSubLang && state.player.activeSubLang !== 'off' ? state.player.activeSubLang.slice(0, 2) : '';
     const subFile = state.player.activeSubUrl || '';
     const subLabel = state.player.activeSubLabel && state.player.activeSubLabel !== 'Off' ? state.player.activeSubLabel : '';
@@ -2843,8 +2892,23 @@
     if (menuLabel) menuLabel.textContent = `${activeSrvLabel} ▾`;
 
     const blocks = [];
-    if (state.player.item?.tmdbId) {
-      for (const s of EMBED_SERVERS) {
+    const availableServers = getServersForItem(state.player.item);
+    const animeServers = availableServers.filter((s) => s.animeOnly);
+    const generalServers = availableServers.filter((s) => !s.animeOnly);
+    if (animeServers.length) {
+      blocks.push('<div class="track-section-label">Anime · Original / Dub</div>');
+      for (const s of animeServers) {
+        const active = s.id === state.player.serverId;
+        blocks.push(`
+          <button type="button" class="track-option ${active ? 'active' : ''}" data-srv="${s.id}">
+            <span class="track-check">${active ? '✓' : ''}</span>
+            <span class="track-opt-label">${esc(s.label)}</span>
+          </button>`);
+      }
+    }
+    if (state.player.item?.tmdbId && generalServers.length) {
+      if (animeServers.length) blocks.push('<div class="track-section-label">Servidores Gerais</div>');
+      for (const s of generalServers) {
         const active = s.id === state.player.serverId;
         blocks.push(`
           <button type="button" class="track-option ${active ? 'active' : ''}" data-srv="${s.id}">
@@ -3065,7 +3129,11 @@
     state.player.item = item;
     state.player.season = Math.max(1, Number(item.season || 1));
     state.player.episode = Math.max(1, Number(item.episode || 1));
-    state.player.serverId = item.serverId && EMBED_SERVERS.some((s) => s.id === item.serverId) ? item.serverId : 'vidsrc';
+    const availableForItem = getServersForItem(item);
+    const hasAniListId = Number(item.anilistId) > 0;
+    const defaultServerId = hasAniListId ? 'megaplay_sub' : 'vidsrc';
+    state.player.serverId =
+      item.serverId && availableForItem.some((s) => s.id === item.serverId) ? item.serverId : defaultServerId;
     state.player.triedServers = new Set([state.player.serverId]);
     state.player.nativeAudioTracks = [];
     state.player.nativeTextTracks = [];
@@ -3088,6 +3156,10 @@
     renderCaptionsPopover();
     loadMediaDetailsForItem(item);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    const itemYearNum = Number(String(item.year || '').slice(0, 4));
+    if (item.type === 'movie' && itemYearNum > 0 && itemYearNum <= 1985) {
+      toast('Clássico: o Internet Archive também está disponível em Servidores ▾ (áudio estéreo limpo).');
+    }
 
     const playCurrent = async () => {
       if (state.player.harvestMode && hasNativeHarvester()) {
@@ -3190,6 +3262,10 @@
     updatePlayerWatchedBtn();
     loadMediaDetailsForItem(item);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    const itemYearNum = Number(String(item.year || '').slice(0, 4));
+    if (item.type === 'movie' && itemYearNum > 0 && itemYearNum <= 1985) {
+      toast('Clássico: o Internet Archive também está disponível em Servidores ▾ (áudio estéreo limpo).');
+    }
     $('playerLoadingBar').classList.remove('hidden');
 
     try {
@@ -3263,6 +3339,10 @@
     updatePlayerWatchedBtn();
     loadMediaDetailsForItem(item);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    const itemYearNum = Number(String(item.year || '').slice(0, 4));
+    if (item.type === 'movie' && itemYearNum > 0 && itemYearNum <= 1985) {
+      toast('Clássico: o Internet Archive também está disponível em Servidores ▾ (áudio estéreo limpo).');
+    }
 
     const playUrlSmart = (u) => {
       if (/\.(mp4|webm|ogv|m4v)(\?.*)?$/i.test(u)) {
