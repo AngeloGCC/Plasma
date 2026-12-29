@@ -702,6 +702,95 @@
     state.player.stallTimer = stallTimer;
   }
 
+  // ===== Cache do stream colhido por título+episódio (reabrir = instantâneo) =====
+  function harvestCacheKey() {
+    const it = state.player.item || {};
+    return `${it.tmdbId || 'x'}:${it.type || 'movie'}:${state.player.season || 1}:${state.player.episode || 1}`;
+  }
+  function harvestCacheGet(key) {
+    try {
+      const all = JSON.parse(localStorage.getItem('plasma_harvest_cache') || '{}');
+      const e = all[key];
+      if (e && e.url && Date.now() - (e.ts || 0) < 40 * 60000) return e;
+      if (e) { delete all[key]; localStorage.setItem('plasma_harvest_cache', JSON.stringify(all)); }
+    } catch {}
+    return null;
+  }
+  function harvestCacheSet(key, entry) {
+    try {
+      const all = JSON.parse(localStorage.getItem('plasma_harvest_cache') || '{}');
+      all[key] = { url: entry.url, referer: entry.referer || '', srvId: state.player.serverId, ts: Date.now() };
+      const keys = Object.keys(all);
+      if (keys.length > 20) {
+        keys.sort((x, y) => (all[x].ts || 0) - (all[y].ts || 0));
+        for (const k of keys.slice(0, keys.length - 20)) delete all[k];
+      }
+      localStorage.setItem('plasma_harvest_cache', JSON.stringify(all));
+    } catch {}
+  }
+  function harvestCacheClear(key) {
+    try {
+      const all = JSON.parse(localStorage.getItem('plasma_harvest_cache') || '{}');
+      if (all[key]) { delete all[key]; localStorage.setItem('plasma_harvest_cache', JSON.stringify(all)); }
+    } catch {}
+  }
+
+  // ===== Pré-carregar o próximo episódio em background (enquanto o atual toca) =====
+  function scheduleNextEpisodePrefetch() {
+    try {
+      if (state.player.prefetchTimer) { clearTimeout(state.player.prefetchTimer); state.player.prefetchTimer = null; }
+      const it = state.player.item;
+      if (!it || it.type !== 'tv' || !state.player.serverId) return;
+      const nextEp = (state.player.episode || 1) + 1;
+      const key = `${it.tmdbId}:tv:${state.player.season || 1}:${nextEp}`;
+      if (harvestCacheGet(key)) return;
+      state.player.prefetchTimer = setTimeout(async () => {
+        try {
+          if (!state.player.open || state.player.kind !== 'native') return;
+          if (state.player.episode !== nextEp - 1) return;
+          if (langScanActive() || state.player.harvestActive || state.player.prefetchActive) return;
+          const def = EMBED_SERVERS.find((s5) => s5.id === state.player.serverId);
+          if (!def) return;
+          if (def.direct) {
+            // Kuhi: pré-extrai pela API (sem webview)
+            if (Number(it.anilistId) > 0) {
+              const t = def.kuhiType || 'sub';
+              const d = await (await fetch(`/api/kuhi/anime/extract/${Number(it.anilistId)}?e=${nextEp}&type=${t}`)).json();
+              const st0 = (d.streams || []).find((x) => x.url);
+              if (st0) harvestCacheSet(key, { url: st0.url, referer: st0.referer || 'https://flixcloud.cc/' });
+            }
+            return;
+          }
+          if (await isServerUnhealthy(def)) return;
+          const slot = $('playerHarvesterSlot');
+          if (!slot || slot.querySelector('webview')) return;
+          state.player.prefetchActive = true;
+          const wv = document.createElement('webview');
+          wv.setAttribute('partition', 'persist:plasma-player');
+          wv.setAttribute('allowpopups', 'false');
+          wv.style.width = '960px';
+          wv.style.height = '540px';
+          const cleanup = () => {
+            try { if (state.player.prefetchUnsub) { state.player.prefetchUnsub(); state.player.prefetchUnsub = null; } } catch {}
+            try { wv.remove(); } catch {}
+            state.player.prefetchActive = false;
+          };
+          const onCap = (payload) => {
+            const e2 = payload?.entry;
+            if (e2?.url) {
+              harvestCacheSet(key, { url: e2.url, referer: e2.referer || '' });
+              cleanup();
+            }
+          };
+          state.player.prefetchUnsub = window.plasmaBridge?.onStreamCaptured ? window.plasmaBridge.onStreamCaptured(onCap) : null;
+          slot.appendChild(wv);
+          wv.setAttribute('src', buildEmbedUrl(def.id, it, state.player.season || 1, nextEp));
+          setTimeout(() => { if (state.player.prefetchActive) cleanup(); }, 14000);
+        } catch {}
+      }, 20000);
+    } catch {}
+  }
+
   function clearPlayerTimers() {
     state.player.autoPlayTimers.forEach((t) => clearTimeout(t));
     state.player.autoPlayTimers = [];
@@ -709,6 +798,12 @@
     state.player.healthTimers = [];
     clearTimeout(state.player.trackDetectTimer);
     if (state.player.stallTimer) { clearInterval(state.player.stallTimer); state.player.stallTimer = null; }
+    if (state.player.prefetchTimer) { clearTimeout(state.player.prefetchTimer); state.player.prefetchTimer = null; }
+    if (state.player.prefetchActive) {
+      try { if (state.player.prefetchUnsub) { state.player.prefetchUnsub(); state.player.prefetchUnsub = null; } } catch {}
+      try { $('playerHarvesterSlot')?.querySelector('webview')?.remove(); } catch {}
+      state.player.prefetchActive = false;
+    }
   }
 
   // ---------- Modo Colheita: player próprio (<video> + hls.js) sem iframe visível ----------
@@ -1509,6 +1604,7 @@
 
     const restoreEmbedUrl = String(embedUrl || '').trim();
     const handleFatalError = (detail) => {
+      harvestCacheClear(harvestCacheKey());
       console.warn('[Plasma Harvest] Erro fatal no hls.js:', detail);
       destroyHlsInstance();
       if (isAudioRestore) {
@@ -1529,6 +1625,9 @@
         enableWorker: false,
         lowLatencyMode: false,
         backBufferLength: 60,
+        startLevel: 0,
+        maxBufferLength: 45,
+        maxMaxBufferLength: 120,
         enableWebVTT: true,
         renderTextTracksNatively: true,
       });
@@ -1538,6 +1637,8 @@
       hls.attachMedia(video);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         srvStatBump(state.player.serverId, true);
+        harvestCacheSet(harvestCacheKey(), { url: rawStreamUrl, referer });
+        scheduleNextEpisodePrefetch();
         state.player.harvestWinnerId = state.player.serverId;
         console.log('[Plasma Harvest] Manifesto HLS carregado com sucesso:', rawStreamUrl);
         syncHlsTracksToState(hls);
@@ -1712,6 +1813,15 @@
     const cleanUrl = String(embedUrl || '').trim();
     if (!cleanUrl || !hasNativeHarvester()) {
       return navigatePlayerToEmbed(cleanUrl);
+    }
+
+    // CACHE: stream colhido há pouco para este título/episódio? toca direto
+    const ckKey = harvestCacheKey();
+    const ckHit = harvestCacheGet(ckKey);
+    if (ckHit?.url) {
+      state.player.harvestTried.add(state.player.serverId);
+      console.log('[Plasma Harvest] cache hit:', ckKey);
+      return playHarvestedM3u8(ckHit, cleanUrl);
     }
 
     if (resetTried) {

@@ -6,6 +6,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const zlib = require('node:zlib');
+
+// Agents keep-alive para o relay (mata o handshake TLS por segmento)
+const relayAgents = {
+  'http:': new http.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 30000 }),
+  'https:': new https.Agent({ keepAlive: true, maxSockets: 64, keepAliveMsecs: 30000 }),
+};
 
 const ROOT_DIR = __dirname;
 const DATA_DIR = process.env.PLASMA_DATA_DIR || path.join(ROOT_DIR, 'data');
@@ -1044,7 +1051,7 @@ async function handleApi(req, res, urlObj) {
       if (originHeader) upstreamHeaders.Origin = originHeader;
       if (req.headers.range) upstreamHeaders.Range = req.headers.range;
 
-      const upReq = client.request(cur, { method, headers: upstreamHeaders, timeout: 15000 }, (upRes) => {
+      const upReq = client.request(cur, { method, headers: upstreamHeaders, timeout: 15000, agent: relayAgents[cur.protocol] }, (upRes) => {
         const status = Number(upRes.statusCode || 502);
         if ([301, 302, 303, 307, 308].includes(status) && upRes.headers.location && redirectsLeft > 0) {
           upRes.resume();
