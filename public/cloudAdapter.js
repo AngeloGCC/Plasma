@@ -1636,7 +1636,8 @@
         tagline: d.tagline || '', overview: d.overview || '', rating: Number(d.vote_average || 0), voteCount: Number(d.vote_count || 0),
         year: String(d.release_date || d.first_air_date || '').slice(0, 4), runtime: Number(d.runtime || d.episode_run_time?.[0] || 0),
         seasonsCount: Number(d.number_of_seasons || 0), episodesCount: Number(d.number_of_episodes || 0),
-        genres: (d.genres || []).map((g) => g.name), directors: directors.slice(0, 3),
+        genres: (d.genres || []).map((g) => g.name), genreIds: (d.genres || []).map((g) => Number(g.id)),
+        originalLanguage: String(d.original_language || '').toLowerCase(), directors: directors.slice(0, 3),
         poster: d.poster_path ? `https://image.tmdb.org/t/p/w342${d.poster_path}` : '',
         cast: (d.credits?.cast || []).slice(0, 14).map((p) => ({ id: p.id, name: p.name, character: p.character || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '' })),
       };

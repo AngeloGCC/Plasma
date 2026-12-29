@@ -978,19 +978,24 @@
     const as = state.player.audioSearch;
     if (!as || !as.active || !hls || state.player.hlsInstance !== hls) return false;
 
-    const aIdx = findMatchingHlsAudioTrack(hls, as.langCode);
+    const aIdxRaw = findMatchingHlsAudioTrack(hls, as.langCode);
+    const srvId = state.player.serverId;
+    const isSubAnimeHost = (srvId === 'megaplay_sub' || srvId === 'vidnest_ani_sub') && as.langCode === 'ja';
+    const isDubAnimeHost = (srvId === 'megaplay_dub' || srvId === 'vidnest_ani_dub') && as.langCode === 'en';
+    const untaggedSingle = (hls.audioTracks || []).length <= 1;
+    const aIdx = aIdxRaw >= 0 ? aIdxRaw : ((isSubAnimeHost || isDubAnimeHost) && untaggedSingle ? 0 : -1);
     const sIdx = as.wantSubtitle ? findMatchingHlsSubtitleTrack(hls, as.langCode) : -1;
     console.log(
-      `[Plasma AudioSearch] checkAudioSearchFor (${reason}) srv=${state.player.serverId} audioTracks=${JSON.stringify((hls.audioTracks || []).map((t) => ({ name: t.name || '', lang: t.lang || '' })))} subTracks=${(hls.subtitleTracks || []).length} aIdx=${aIdx} sIdx=${sIdx}`
+      `[Plasma AudioSearch] checkAudioSearchFor (${reason}) srv=${srvId} audioTracks=${JSON.stringify((hls.audioTracks || []).map((t) => ({ name: t.name || '', lang: t.lang || '' })))} subTracks=${(hls.subtitleTracks || []).length} aIdx=${aIdx} sIdx=${sIdx}`
     );
 
     if (aIdx >= 0 && (!as.wantSubtitle || sIdx >= 0)) {
-      const matched = hls.audioTracks[aIdx];
-      const srvName = EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId;
+      const matched = (hls.audioTracks || [])[aIdx];
+      const srvName = EMBED_SERVERS.find((s) => s.id === srvId)?.label || srvId;
       clearAudioSearchTimers(as);
-      hls.audioTrack = aIdx;
+      if ((hls.audioTracks || []).length > aIdx) hls.audioTrack = aIdx;
       state.player.activeAudioKey = `native:hls:${aIdx}`;
-      state.player.activeAudioLabel = matched?.name || as.langLabel;
+      state.player.activeAudioLabel = matched?.name || (isSubAnimeHost ? 'Japonês (Original SUB)' : isDubAnimeHost ? 'English (DUB)' : as.langLabel);
       if (as.wantSubtitle && sIdx >= 0) {
         hls.subtitleTrack = sIdx;
         state.player.activeSubKey = `native:hls:${sIdx}`;
@@ -1050,8 +1055,14 @@
 
     const available = getServersForItem(state.player.item);
     const ordered = [];
+    if (Number(state.player.item?.anilistId) > 0) {
+      const aniFirst = as.langCode === 'ja' ? ['megaplay_sub', 'vidnest_ani_sub'] : as.langCode === 'en' ? ['megaplay_dub', 'vidnest_ani_dub'] : [];
+      for (const id of aniFirst) {
+        if (available.some((s) => s.id === id)) ordered.push(id);
+      }
+    }
     for (const id of HARVEST_PRIORITY) {
-      if (available.some((s) => s.id === id)) ordered.push(id);
+      if (!ordered.includes(id) && available.some((s) => s.id === id)) ordered.push(id);
     }
     for (const s of available) {
       if (!ordered.includes(s.id)) ordered.push(s.id);
@@ -2826,6 +2837,14 @@
       const full = await api(`/api/online/details?type=${encodeURIComponent(item.type || 'movie')}&tmdbId=${item.tmdbId}`);
       if (state.player.open && state.player.item?.tmdbId === item.tmdbId) {
         renderMediaInfoBox(full);
+        if (!Number(item.anilistId) && Array.isArray(full.genreIds) && full.genreIds.includes(16) && ['ja', 'ko', 'zh'].includes(full.originalLanguage)) {
+          item.isAnime = true;
+          item.originalLanguage = full.originalLanguage;
+          await resolveTmdbAnimeToAniList(item);
+          if (state.player.open && state.player.item?.tmdbId === item.tmdbId && Number(item.anilistId) > 0) {
+            paintPlayerServers(cachedExtraRepos);
+          }
+        }
       }
     } catch {}
   }
