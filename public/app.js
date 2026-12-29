@@ -3754,7 +3754,7 @@
       const addedHtml = [];
       for (const it of data.results || []) {
         if (isTitleHidden(it)) continue;
-        const key = `${it.type}:${it.tmdbId}`;
+        const key = it.tmdbId ? `${it.type}:tmdb:${it.tmdbId}` : `${it.type}:${it.source || 'ext'}:${it.anilistId || it.title}`;
         if (d.seenKeys.has(key)) continue;
         d.seenKeys.add(key);
         const idx = d.items.push(it) - 1;
@@ -4349,7 +4349,7 @@
       const grid = $('searchResultsGrid');
       const addedHtml = [];
       for (const it of data.results || []) {
-        const key = `${it.type}:${it.tmdbId}`;
+        const key = it.tmdbId ? `${it.type}:tmdb:${it.tmdbId}` : `${it.type}:${it.source || 'ext'}:${it.anilistId || it.title}`;
         if (s.seenKeys.has(key)) continue;
         s.seenKeys.add(key);
         const idx = s.items.push(it) - 1;
