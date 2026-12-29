@@ -2087,6 +2087,27 @@
     }
 
     const view = ensurePlayerWebview();
+
+    // Estado visível durante o carregamento do embed (antes parecia tela preta morta)
+    try {
+      const vp = $('playerViewport') || view.parentElement;
+      if (vp) {
+        const srvLabel = EMBED_SERVERS.find((s4) => s4.id === state.player.serverId)?.label || 'do servidor';
+        vp.insertAdjacentHTML('beforeend', `
+          <div id="embedLoadOverlay" style="position:absolute; inset:0; z-index:6; background:#0b0b12; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; text-align:center; padding:16px;">
+            <div class="harvest-spinner" aria-hidden="true"></div>
+            <strong>Abrindo player do servidor (${esc(srvLabel)})…</strong>
+            <p class="muted small" style="margin:0;">Nenhum stream direto foi encontrado nos servidores.<br>O player do servidor costuma levar alguns segundos para aparecer.</p>
+          </div>`);
+      }
+    } catch {}
+    const removeEmbedOverlay = () => { try { document.getElementById('embedLoadOverlay')?.remove(); } catch {} };
+    try {
+      view.addEventListener('did-stop-loading', removeEmbedOverlay, { once: true });
+      view.addEventListener('dom-ready', removeEmbedOverlay, { once: true });
+    } catch {}
+    setTimeout(removeEmbedOverlay, 12000);
+
     if (isElectron) {
       if (typeof view.loadURL === 'function' && view.getAttribute('src') !== 'about:blank') {
         view.loadURL(cleanUrl).catch(() => {
