@@ -168,90 +168,132 @@
   }
 
   const HOME_ROWS = [
-    { kind: 'trending', label: '🔥 Em Alta Esta Semana', jump: { section: 'movies', sub: 'trending' } },
-    { kind: 'anime', label: '🌸 Animes Populares', jump: { section: 'anime', sub: 'all' } },
-    { kind: 'airing', label: '🇯🇵 Animes no Ar', jump: { section: 'anime', sub: 'airing' } },
-    { kind: 'movies', label: '🎬 Filmes Populares', jump: { section: 'movies', sub: 'all' } },
-    { kind: 'toprated', label: '🏆 Melhores Filmes', jump: { section: 'movies', sub: 'top_rated' } },
-    { kind: 'series', label: '📺 Séries Populares', jump: { section: 'series', sub: 'all' } },
-    { kind: 'action', label: '💥 Filmes de Ação', jump: { section: 'movies', sub: 'action' } },
-    { kind: 'scifi', label: '🚀 Ficção Científica', jump: { section: 'movies', sub: 'scifi' } },
+    { kind: 'movies_recent', label: 'Filmes Recentes', jump: { section: 'movies', sub: 'now_playing' } },
+    { kind: 'series_recent', label: 'Séries — Novos Episódios', jump: { section: 'series', sub: 'on_the_air' } },
+    { kind: 'animations_recent', label: 'Animações — Recentes', jump: { section: 'animations', sub: 'airing' } },
+    { kind: 'anilist_airing', label: 'Animes — Episódios Recentes', jump: { section: 'anime', sub: 'airing' } },
+    { kind: 'movies_crowd', label: 'Aclamados pelo Povo · Filmes', jump: { section: 'movies', sub: 'crowd_favorites' } },
+    { kind: 'movies_critics', label: 'Os Críticos Amam · Filmes', jump: { section: 'movies', sub: 'critics_love' } },
+    { kind: 'anilist_crowd', label: 'Aclamados pelo Povo · Animes', jump: { section: 'anime', sub: 'crowd_favorites' } },
+    { kind: 'anilist_critics', label: 'Os Críticos Amam · Animes', jump: { section: 'anime', sub: 'critics_love' } },
+    { kind: 'trending', label: 'Em Alta Global', jump: { section: 'movies', sub: 'trending' } },
   ];
 
   const DISCOVER_CONFIG = {
     movies: {
-      title: '🎬 Filmes',
+      title: 'Filmes',
       subcats: [
         { id: 'all', label: 'Todos' },
-        { id: 'trending', label: '🔥 Em Alta' },
-        { id: 'now_playing', label: '🆕 Lançamentos' },
-        { id: 'upcoming', label: '🔜 Em Breve' },
-        { id: 'top_rated', label: '🏆 Melhores' },
-        { id: 'action', label: '💥 Ação' },
-        { id: 'adventure', label: '🧭 Aventura' },
-        { id: 'animation', label: '🎨 Animação' },
-        { id: 'comedy', label: '😂 Comédia' },
-        { id: 'crime', label: '🕵️ Crime' },
-        { id: 'documentary', label: '🌍 Documentário' },
-        { id: 'drama', label: '🎭 Drama' },
-        { id: 'family', label: '👨‍👩‍👧 Família' },
-        { id: 'fantasy', label: '🧙 Fantasia' },
-        { id: 'scifi', label: '🚀 Ficção Científica' },
-        { id: 'horror', label: '👻 Terror' },
-        { id: 'thriller', label: '🔪 Suspense' },
-        { id: 'mystery', label: '🔎 Mistério' },
-        { id: 'romance', label: '❤️ Romance' },
-        { id: 'war', label: '⚔️ Guerra' },
-        { id: 'history', label: '🏛️ História' },
-        { id: 'music', label: '🎵 Música' },
-        { id: 'western', label: '🤠 Faroeste' },
-        { id: 'classic', label: '🎞️ Clássicos (Pré-2000)' },
-        { id: 'br', label: '🇧🇷 Brasileiros' },
+        { id: 'trending', label: 'Em Alta' },
+        { id: 'now_playing', label: 'Lançamentos' },
+        { id: 'upcoming', label: 'Em Breve' },
+        { id: 'crowd_favorites', label: 'Aclamados pelo Povo' },
+        { id: 'critics_love', label: 'Os Críticos Amam' },
+        { id: 'live_action', label: 'Live-Action' },
+        { id: 'br', label: 'Brasil' },
+        { id: 'us', label: 'EUA' },
+        { id: 'europe', label: 'Europa' },
+        { id: 'asia', label: 'Ásia' },
+        { id: 'latam', label: 'América Latina' },
+        { id: 'classic', label: 'Clássicos (Pré-2000)' },
+        { id: 'action', label: 'Ação' },
+        { id: 'adventure', label: 'Aventura' },
+        { id: 'animation', label: 'Animação' },
+        { id: 'comedy', label: 'Comédia' },
+        { id: 'crime', label: 'Crime' },
+        { id: 'documentary', label: 'Documentário' },
+        { id: 'drama', label: 'Drama' },
+        { id: 'family', label: 'Família' },
+        { id: 'fantasy', label: 'Fantasia' },
+        { id: 'scifi', label: 'Ficção Científica' },
+        { id: 'horror', label: 'Terror' },
+        { id: 'thriller', label: 'Suspense' },
+        { id: 'mystery', label: 'Mistério' },
+        { id: 'romance', label: 'Romance' },
+        { id: 'war', label: 'Guerra' },
+        { id: 'history', label: 'História' },
+        { id: 'music', label: 'Música' },
+        { id: 'western', label: 'Faroeste' },
       ],
     },
     series: {
-      title: '📺 Séries',
+      title: 'Séries',
       subcats: [
         { id: 'all', label: 'Todas' },
-        { id: 'trending', label: '🔥 Em Alta' },
-        { id: 'on_the_air', label: '📡 No Ar Agora' },
-        { id: 'upcoming', label: '🔜 Em Breve' },
-        { id: 'top_rated', label: '🏆 Melhores' },
-        { id: 'action_adventure', label: '💥 Ação & Aventura' },
-        { id: 'scifi_fantasy', label: '🚀 Sci-Fi & Fantasia' },
-        { id: 'drama', label: '🎭 Drama' },
-        { id: 'comedy', label: '😂 Comédia' },
-        { id: 'crime', label: '🕵️ Crime' },
-        { id: 'mystery', label: '🔎 Mistério' },
-        { id: 'documentary', label: '🌍 Documentário' },
-        { id: 'animation', label: '🎨 Animação' },
-        { id: 'family', label: '👨‍👩‍👧 Família' },
-        { id: 'kids', label: '🧸 Infantil' },
-        { id: 'war_politics', label: '⚔️ Guerra & Política' },
-        { id: 'western', label: '🤠 Faroeste' },
-        { id: 'reality', label: '🎤 Reality' },
-        { id: 'kdrama', label: '🇰🇷 K-Dramas' },
-        { id: 'br', label: '🇧🇷 Brasileiras' },
+        { id: 'trending', label: 'Em Alta' },
+        { id: 'on_the_air', label: 'No Ar Agora' },
+        { id: 'upcoming', label: 'Em Breve' },
+        { id: 'crowd_favorites', label: 'Aclamados pelo Povo' },
+        { id: 'critics_love', label: 'Os Críticos Amam' },
+        { id: 'kdrama', label: 'K-Dramas' },
+        { id: 'jdrama', label: 'J-Dramas' },
+        { id: 'uk', label: 'Britânicas' },
+        { id: 'br', label: 'Brasileiras' },
+        { id: 'action_adventure', label: 'Ação & Aventura' },
+        { id: 'scifi_fantasy', label: 'Sci-Fi & Fantasia' },
+        { id: 'drama', label: 'Drama' },
+        { id: 'comedy', label: 'Comédia' },
+        { id: 'crime', label: 'Crime' },
+        { id: 'mystery', label: 'Mistério' },
+        { id: 'documentary', label: 'Documentário' },
+        { id: 'family', label: 'Família' },
+        { id: 'war_politics', label: 'Guerra & Política' },
+        { id: 'western', label: 'Faroeste' },
+        { id: 'reality', label: 'Reality' },
+      ],
+    },
+    animations: {
+      title: 'Animações',
+      subcats: [
+        { id: 'all', label: 'Todas' },
+        { id: 'airing', label: 'Recentes / No Ar' },
+        { id: 'anim_movies', label: 'Longas Animados' },
+        { id: 'crowd_favorites', label: 'Aclamados pelo Povo' },
+        { id: 'critics_love', label: 'Os Críticos Amam' },
+        { id: 'adult', label: 'Animação Adulta' },
+        { id: 'kids', label: 'Infantil' },
+        { id: 'classic', label: 'Clássicos (Pré-2000)' },
+        { id: 'us', label: 'Estados Unidos' },
+        { id: 'fr', label: 'França' },
+        { id: 'br', label: 'Brasil' },
+        { id: 'action_adventure', label: 'Ação & Aventura' },
+        { id: 'comedy', label: 'Comédia' },
+        { id: 'scifi_fantasy', label: 'Sci-Fi & Fantasia' },
+        { id: 'drama', label: 'Drama' },
+        { id: 'mystery', label: 'Mistério' },
+        { id: 'family', label: 'Família' },
       ],
     },
     anime: {
-      title: '🌸 Animes',
+      title: 'Animes',
       subcats: [
-        { id: 'all', label: 'Todos os Animes' },
-        { id: 'airing', label: '📡 No Ar / Recentes' },
-        { id: 'top_rated', label: '🏆 Melhores Avaliados' },
-        { id: 'action', label: '⚔️ Ação & Aventura' },
-        { id: 'scifi_fantasy', label: '🚀 Sci-Fi & Fantasia' },
-        { id: 'comedy', label: '😂 Comédia' },
-        { id: 'drama', label: '🎭 Drama' },
-        { id: 'mystery', label: '🔎 Mistério & Suspense' },
-        { id: 'crime', label: '🕵️ Crime / Policial' },
-        { id: 'romance', label: '❤️ Romance' },
-        { id: 'dark', label: '🌑 Sombrio / Psicológico' },
-        { id: 'family', label: '🏠 Slice of Life / Família' },
-        { id: 'war', label: '🛡️ Guerra & Política' },
-        { id: 'kids', label: '🧸 Kodomo / Infantil' },
-        { id: 'anime_movies', label: '🎬 Filmes de Anime' },
+        { id: 'all', label: 'Todos' },
+        { id: 'airing', label: 'Temporada Atual' },
+        { id: 'upcoming', label: 'Em Breve' },
+        { id: 'crowd_favorites', label: 'Aclamados pelo Povo' },
+        { id: 'critics_love', label: 'Os Críticos Amam' },
+        { id: 'jp', label: 'Japão (Animes)' },
+        { id: 'cn', label: 'China (Donghua)' },
+        { id: 'kr', label: 'Coreia (Aeni)' },
+        { id: 'tw', label: 'Taiwan' },
+        { id: 'anime_movies', label: 'Filmes de Anime' },
+        { id: 'shonen', label: 'Shonen' },
+        { id: 'seinen', label: 'Seinen' },
+        { id: 'shojo', label: 'Shojo' },
+        { id: 'isekai', label: 'Isekai' },
+        { id: 'mecha', label: 'Mecha' },
+        { id: 'slice_of_life', label: 'Slice of Life' },
+        { id: 'psychological', label: 'Psicológico' },
+        { id: 'sports', label: 'Esportes' },
+        { id: 'action', label: 'Ação' },
+        { id: 'adventure', label: 'Aventura' },
+        { id: 'comedy', label: 'Comédia' },
+        { id: 'drama', label: 'Drama' },
+        { id: 'fantasy', label: 'Fantasia' },
+        { id: 'mystery', label: 'Mistério' },
+        { id: 'romance', label: 'Romance' },
+        { id: 'scifi', label: 'Sci-Fi' },
+        { id: 'horror', label: 'Terror' },
       ],
     },
   };
@@ -375,8 +417,11 @@
       harvestWebviewEl: null,
       harvestUnsub: null,
       harvestLastStream: '',
+      harvestLastEntry: null,
       harvestWinnerId: '',
       harvestTried: new Set(),
+      audioSearch: null,
+      autoAudioTriedForKey: '',
       hlsInstance: null,
     },
   };
@@ -613,10 +658,137 @@
   }
 
   function destroyHlsInstance() {
+    destroyScrubPreview();
     if (state.player.hlsInstance) {
       try { state.player.hlsInstance.destroy(); } catch {}
       state.player.hlsInstance = null;
     }
+  }
+
+  let playerOsdTimer = null;
+  function showPlayerOsd(text) {
+    const el = $('playerOsdBadge');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove('hidden');
+    clearTimeout(playerOsdTimer);
+    playerOsdTimer = setTimeout(() => el.classList.add('hidden'), 780);
+  }
+
+  // Preview de miniatura (frame) na barra de progresso — carrega lazy no 1º hover com o menor nível HLS
+  const scrubPreview = {
+    sourceUrl: '',
+    isHls: false,
+    videoEl: null,
+    hls: null,
+    debounce: null,
+    seekingBucket: -1,
+    cache: new Map(),
+    ready: false,
+  };
+
+  function destroyScrubPreview() {
+    clearTimeout(scrubPreview.debounce);
+    scrubPreview.debounce = null;
+    scrubPreview.sourceUrl = '';
+    scrubPreview.isHls = false;
+    scrubPreview.ready = false;
+    scrubPreview.seekingBucket = -1;
+    scrubPreview.cache.clear();
+    if (scrubPreview.hls) {
+      try { scrubPreview.hls.destroy(); } catch {}
+      scrubPreview.hls = null;
+    }
+    if (scrubPreview.videoEl) {
+      try {
+        scrubPreview.videoEl.pause();
+        scrubPreview.videoEl.removeAttribute('src');
+        scrubPreview.videoEl.load();
+        scrubPreview.videoEl.remove();
+      } catch {}
+      scrubPreview.videoEl = null;
+    }
+  }
+
+  function ensureScrubPreviewLoaded(sourceUrl, isHls) {
+    if (!sourceUrl) return null;
+    if (scrubPreview.videoEl && scrubPreview.sourceUrl === sourceUrl) return scrubPreview.videoEl;
+    destroyScrubPreview();
+    scrubPreview.sourceUrl = sourceUrl;
+    scrubPreview.isHls = Boolean(isHls);
+
+    const pv = document.createElement('video');
+    pv.muted = true;
+    pv.playsInline = true;
+    pv.preload = 'metadata';
+    pv.crossOrigin = 'anonymous';
+    pv.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:160px;height:90px;opacity:0;pointer-events:none;';
+    document.body.appendChild(pv);
+    scrubPreview.videoEl = pv;
+
+    pv.addEventListener('loadedmetadata', () => {
+      scrubPreview.ready = true;
+    });
+    pv.addEventListener('seeked', () => {
+      const canvas = $('cpbPreviewCanvas');
+      if (!canvas || !pv.videoWidth || !pv.videoHeight) return;
+      try {
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(pv, 0, 0, canvas.width, canvas.height);
+        const bucket = scrubPreview.seekingBucket;
+        if (bucket >= 0) {
+          if (scrubPreview.cache.size >= 40) {
+            const firstKey = scrubPreview.cache.keys().next().value;
+            scrubPreview.cache.delete(firstKey);
+          }
+          scrubPreview.cache.set(bucket, canvas.toDataURL('image/jpeg', 0.6));
+        }
+      } catch {}
+    });
+
+    if (isHls && window.Hls && window.Hls.isSupported()) {
+      const hls = new window.Hls({
+        enableWorker: false,
+        maxBufferLength: 2,
+        maxMaxBufferLength: 4,
+        startLevel: 0,
+        capLevelToPlayerSize: true,
+      });
+      scrubPreview.hls = hls;
+      hls.loadSource(sourceUrl);
+      hls.attachMedia(pv);
+      hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        try { hls.currentLevel = 0; } catch {}
+      });
+    } else {
+      pv.src = sourceUrl;
+    }
+    return pv;
+  }
+
+  function requestScrubPreviewFrame(sec, sourceUrl, isHls) {
+    const canvas = $('cpbPreviewCanvas');
+    if (!canvas || !sourceUrl) return;
+    const bucket = Math.floor(sec / 10);
+    if (scrubPreview.cache.has(bucket)) {
+      const img = new Image();
+      img.onload = () => {
+        try { canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height); } catch {}
+      };
+      img.src = scrubPreview.cache.get(bucket);
+      return;
+    }
+    clearTimeout(scrubPreview.debounce);
+    scrubPreview.debounce = setTimeout(() => {
+      const pv = ensureScrubPreviewLoaded(sourceUrl, isHls);
+      if (!pv) return;
+      const doSeek = () => {
+        scrubPreview.seekingBucket = bucket;
+        try { pv.currentTime = Math.max(0, sec); } catch {}
+      };
+      if (pv.readyState >= 1) doSeek();
+      else pv.addEventListener('loadedmetadata', doSeek, { once: true });
+    }, 150);
   }
 
   function stopHarvestSession({ clearSlot = true } = {}) {
@@ -664,6 +836,264 @@
   const HARVEST_TIMEOUT_MS = 12000;
   const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'mapple', 'vidrock', 'viduki', 'vidnest', 'vidora', 'vidjoy', 'multiembed'];
 
+  const AUDIO_LANG_ALIASES = {
+    'pt-br': ['pt-br', 'pt_br', 'ptbr', 'ptb', 'pob', 'br', 'brazil', 'brasil', 'portugues', 'portuguese', 'dub', 'pt'],
+    pt: ['pt', 'pt-br', 'pt_br', 'ptbr', 'ptb', 'por', 'br', 'portugues', 'portuguese', 'brazil', 'brasil'],
+    ja: ['ja', 'jpn', 'jp', 'japanese', 'japones', 'orig'],
+    en: ['en', 'eng', 'english', 'ingles'],
+    ko: ['ko', 'kor', 'korean', 'coreano'],
+    de: ['de', 'ger', 'deu', 'german', 'alemao'],
+    'es-419': ['es-419', 'es-la', 'latino', 'latam', 'spanish', 'es'],
+    'es-es': ['es-es', 'castellano', 'spain', 'spanish', 'es'],
+    fr: ['fr', 'fre', 'fra', 'french', 'frances'],
+    it: ['it', 'ita', 'italian', 'italiano'],
+    hi: ['hi', 'hin', 'hindi'],
+    ta: ['ta', 'tam', 'tamil'],
+    te: ['te', 'tel', 'telugu'],
+  };
+
+  function getAudioPrefKeys(item) {
+    if (!item || !item.tmdbId) return [];
+    const type = item.type === 'tv' ? 'tv' : 'movie';
+    const idBase = String(item.tmdbId).split(':')[0].split('-')[0];
+    const keys = [`plasma:audioPref:${item.tmdbId}:${type}`];
+    if (type === 'tv' && idBase) keys.push(`plasma:audioPref:tv:${idBase}`);
+    return keys;
+  }
+
+  function saveTitleAudioPref(item, langCode) {
+    const code = String(langCode || '').trim();
+    if (!item || !item.tmdbId || !code || code === 'auto') return;
+    getAudioPrefKeys(item).forEach((k) => {
+      try { localStorage.setItem(k, code); } catch {}
+    });
+    console.log(`[Plasma AudioPref] Salvo ${code} para`, getAudioPrefKeys(item));
+  }
+
+  function getTitleAudioPref(item) {
+    for (const k of getAudioPrefKeys(item)) {
+      try {
+        const v = localStorage.getItem(k);
+        if (v && v !== 'auto') return v;
+      } catch {}
+    }
+    return '';
+  }
+
+  function findMatchingTrackInList(tracks, langCode) {
+    if (!Array.isArray(tracks) || !tracks.length) return -1;
+    const lc = String(langCode || '').toLowerCase();
+    if (!lc || lc === 'auto') return 0;
+    const terms = [...(AUDIO_LANG_ALIASES[lc] || []), lc, lc.slice(0, 2)].filter(Boolean);
+    return tracks.findIndex((t) => {
+      const hay = `${t.name || ''} ${t.lang || ''} ${t.label || ''}`.toLowerCase();
+      return terms.some((term) => term && hay.includes(term));
+    });
+  }
+
+  function findMatchingHlsAudioTrack(hls, langCode) {
+    return hls ? findMatchingTrackInList(hls.audioTracks, langCode) : -1;
+  }
+
+  function findMatchingHlsSubtitleTrack(hls, langCode) {
+    return hls ? findMatchingTrackInList(hls.subtitleTracks, langCode) : -1;
+  }
+
+  function clearAudioSearchTimers(as = state.player.audioSearch) {
+    if (!as) return;
+    if (as.deadlineTimer) {
+      clearTimeout(as.deadlineTimer);
+      as.deadlineTimer = null;
+    }
+    if (as.watchdogTimer) {
+      clearTimeout(as.watchdogTimer);
+      as.watchdogTimer = null;
+    }
+    if (Array.isArray(as.embedProbeTimers)) {
+      as.embedProbeTimers.forEach((id) => clearTimeout(id));
+      as.embedProbeTimers = [];
+    }
+  }
+
+  function setAudioSearchTimers({ deadlineMs = 0, watchdogMs = 0, serverId = '' } = {}) {
+    const as = state.player.audioSearch;
+    if (!as || !as.active) return;
+    if (deadlineMs > 0) {
+      if (as.deadlineTimer) clearTimeout(as.deadlineTimer);
+      as.deadlineTimer = setTimeout(() => {
+        if (!state.player.audioSearch?.active || (serverId && state.player.serverId !== serverId)) return;
+        as.deadlineTimer = null;
+        console.log(`[Plasma AudioSearch] Deadline (${deadlineMs}ms) atingido em ${serverId || state.player.serverId}`);
+        advanceAudioLanguageSearch('timeout neste servidor');
+      }, deadlineMs);
+    }
+    if (watchdogMs > 0) {
+      if (as.watchdogTimer) clearTimeout(as.watchdogTimer);
+      as.watchdogTimer = setTimeout(() => {
+        if (!state.player.audioSearch?.active || (serverId && state.player.serverId !== serverId)) return;
+        as.watchdogTimer = null;
+        console.log(`[Plasma AudioSearch] Watchdog (${watchdogMs}ms) acionado em ${serverId || state.player.serverId}`);
+        advanceAudioLanguageSearch('timeout');
+      }, watchdogMs);
+    }
+  }
+
+  function checkAudioSearchFor(hls, reason = 'manifest') {
+    const as = state.player.audioSearch;
+    if (!as || !as.active || !hls || state.player.hlsInstance !== hls) return false;
+
+    const aIdx = findMatchingHlsAudioTrack(hls, as.langCode);
+    const sIdx = as.wantSubtitle ? findMatchingHlsSubtitleTrack(hls, as.langCode) : -1;
+    console.log(
+      `[Plasma AudioSearch] checkAudioSearchFor (${reason}) srv=${state.player.serverId} audioTracks=${(hls.audioTracks || []).length} subTracks=${(hls.subtitleTracks || []).length} aIdx=${aIdx} sIdx=${sIdx}`
+    );
+
+    if (aIdx >= 0 && (!as.wantSubtitle || sIdx >= 0)) {
+      const matched = hls.audioTracks[aIdx];
+      const srvName = EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId;
+      clearAudioSearchTimers(as);
+      hls.audioTrack = aIdx;
+      state.player.activeAudioKey = `native:hls:${aIdx}`;
+      state.player.activeAudioLabel = matched?.name || as.langLabel;
+      if (as.wantSubtitle && sIdx >= 0) {
+        hls.subtitleTrack = sIdx;
+        state.player.activeSubKey = `native:hls:${sIdx}`;
+        state.player.activeSubLabel = hls.subtitleTracks[sIdx]?.name || as.langLabel;
+      }
+      saveTitleAudioPref(state.player.item, as.langCode);
+      state.player.audioSearch = null;
+      renderAudioPopover();
+      renderCaptionsPopover();
+      state.player.nativeVideoEl?.play().catch(() => {});
+      toast(`Áudio em ${as.langLabel} encontrado em ${srvName}!`, 'success');
+      return true;
+    }
+
+    if (!as.deadlineTimer) {
+      setAudioSearchTimers({ deadlineMs: 8000, serverId: state.player.serverId });
+    }
+    return false;
+  }
+
+  function cancelAudioLanguageSearch() {
+    if (state.player.audioSearch) {
+      clearAudioSearchTimers(state.player.audioSearch);
+      console.log('[Plasma AudioSearch] Busca cancelada e timers limpos.');
+    }
+    state.player.audioSearch = null;
+  }
+
+  function startAudioLanguageSearch(lang, { wantSubtitle = false, silentIfMissing = false } = {}) {
+    if (!state.player.open || !state.player.item?.tmdbId || !lang || lang.code === 'auto') return false;
+    cancelAudioLanguageSearch();
+    const curId = state.player.serverId;
+    const curEntry = state.player.harvestLastEntry ? { ...state.player.harvestLastEntry } : null;
+    const curEmbed = buildEmbedUrl(curId, state.player.item, state.player.season, state.player.episode);
+    state.player.audioSearch = {
+      active: true,
+      langCode: lang.code,
+      langLabel: lang.label,
+      wantSubtitle: Boolean(wantSubtitle),
+      silentIfMissing: Boolean(silentIfMissing),
+      firstServerId: curId,
+      firstStreamEntry: state.player.kind === 'native' && curEntry ? curEntry : null,
+      firstEmbedUrl: curEmbed,
+      tried: new Set([curId]),
+      deadlineTimer: null,
+      watchdogTimer: null,
+      embedProbeTimers: [],
+    };
+    return advanceAudioLanguageSearch('sem esse idioma');
+  }
+
+  function advanceAudioLanguageSearch(reason = '') {
+    const as = state.player.audioSearch;
+    if (!as || !as.active || !state.player.open || !state.player.item?.tmdbId) return false;
+
+    clearAudioSearchTimers(as);
+
+    const ordered = [];
+    for (const id of HARVEST_PRIORITY) {
+      if (EMBED_SERVERS.some((s) => s.id === id)) ordered.push(id);
+    }
+    for (const s of EMBED_SERVERS) {
+      if (!ordered.includes(s.id)) ordered.push(s.id);
+    }
+    const nextId = ordered.find((id) => !as.tried.has(id));
+
+    if (!nextId) {
+      // Nenhum servidor possui o idioma desejado -> volta para o primeiro funcional e avisa!
+      const backId = as.firstServerId;
+      const backLabel = EMBED_SERVERS.find((s) => s.id === backId)?.label || backId;
+      const backEntry = as.firstStreamEntry;
+      const backEmbed = as.firstEmbedUrl;
+      const langLabel = as.langLabel;
+      const silent = Boolean(as.silentIfMissing);
+      console.log(`[Plasma AudioSearch] Nenhum servidor possui ${langLabel}. Restaurando ${backLabel} (${backEntry?.url ? 'm3u8' : 'embed'}).`);
+      state.player.audioSearch = null;
+      state.player.serverId = backId;
+      paintPlayerServers(cachedExtraRepos);
+      if (backEntry && backEntry.url && hasNativeHarvester()) {
+        playHarvestedM3u8(backEntry, backEmbed, { isAudioRestore: true });
+      } else {
+        navigatePlayerToEmbed(backEmbed);
+      }
+      if (!silent) {
+        toast(`Áudio em ${langLabel} não disponível em nenhum servidor. Voltando para ${backLabel}.`);
+      }
+      return false;
+    }
+
+    as.tried.add(nextId);
+    const nextLabel = EMBED_SERVERS.find((s) => s.id === nextId)?.label || nextId;
+    const total = ordered.length;
+    const step = as.tried.size;
+    state.player.serverId = nextId;
+    paintPlayerServers(cachedExtraRepos);
+    toast(`Buscando áudio em ${as.langLabel} em ${nextLabel} (${step}/${total})...`);
+    const nextUrl = buildEmbedUrl(nextId, state.player.item, state.player.season, state.player.episode);
+
+    // Watchdog único por servidor (12s): evita busca travada antes do MANIFEST_PARSED ou em embed lento
+    setAudioSearchTimers({ watchdogMs: 12000, serverId: nextId });
+
+    if (state.player.harvestMode && hasNativeHarvester()) {
+      state.player.harvestTried = new Set(as.tried);
+      startHarvestPlayback(nextUrl, {
+        resetTried: false,
+        statusNote: `Procurando áudio em ${as.langLabel} (${reason || 'não encontrado no anterior'})...`,
+      });
+    } else {
+      navigatePlayerToEmbed(nextUrl);
+      const probeDelays = [1200, 2800, 4500];
+      as.embedProbeTimers = probeDelays.map((delayMs, idx) =>
+        setTimeout(async () => {
+          if (!state.player.audioSearch?.active || state.player.serverId !== nextId) return;
+          const wcId = getActiveWebviewId();
+          console.log(`[Plasma AudioSearch] Embed probe ${idx + 1}/${probeDelays.length} (${delayMs}ms) em ${nextLabel}`);
+          if (isElectron && wcId) {
+            const res = await window.plasmaBridge.setPlayerAudioTrack(wcId, { language: as.langCode, label: as.langLabel }).catch(() => null);
+            if (!state.player.audioSearch?.active || state.player.serverId !== nextId) return;
+            if (res?.switched) {
+              const foundLabel = as.langLabel;
+              const langCode = as.langCode;
+              clearAudioSearchTimers(as);
+              state.player.audioSearch = null;
+              state.player.activeAudioLabel = res.matchedLabel || foundLabel;
+              saveTitleAudioPref(state.player.item, langCode);
+              renderAudioPopover();
+              toast(`Áudio em ${foundLabel} encontrado em ${nextLabel}!`, 'success');
+              return;
+            }
+          }
+          if (idx === probeDelays.length - 1 && state.player.audioSearch?.active && state.player.serverId === nextId) {
+            advanceAudioLanguageSearch('sem esse idioma');
+          }
+        }, delayMs)
+      );
+    }
+    return true;
+  }
+
   function pickNextHarvestServerId() {
     const ordered = [];
     if (state.player.harvestWinnerId && EMBED_SERVERS.some((s) => s.id === state.player.harvestWinnerId)) {
@@ -679,6 +1109,9 @@
   }
 
   function tryNextHarvestServer(reason = '') {
+    if (state.player.audioSearch?.active) {
+      return advanceAudioLanguageSearch(reason);
+    }
     if (!state.player.open || !state.player.harvestMode || !state.player.item?.tmdbId) return false;
     state.player.harvestTried.add(state.player.serverId);
     const nextId = pickNextHarvestServerId();
@@ -700,7 +1133,7 @@
     return true;
   }
 
-  function playHarvestedM3u8(entry, embedUrl) {
+  function playHarvestedM3u8(entry, embedUrl, { isAudioRestore = false } = {}) {
     const rawStreamUrl = String(entry?.url || '').trim();
     if (!rawStreamUrl) return false;
     const referer = String(entry?.referer || embedUrl || '').trim();
@@ -716,6 +1149,7 @@
     state.player.webviewEl = null;
     state.player.currentUrl = rawStreamUrl;
     state.player.harvestLastStream = rawStreamUrl;
+    state.player.harvestLastEntry = { ...entry, referer };
     $('playerLoadingBar').classList.add('hidden');
     $('btnPlayerAudio')?.classList.remove('hidden');
     $('btnPlayerCaptions')?.classList.remove('hidden');
@@ -735,11 +1169,19 @@
     video.style.cursor = 'pointer';
     viewport.appendChild(video);
     state.player.nativeVideoEl = video;
-    bindCustomPlayerBar(video);
+    bindCustomPlayerBar(video, relayUrl, Boolean(window.Hls && window.Hls.isSupported()));
 
+    const restoreEmbedUrl = String(embedUrl || '').trim();
     const handleFatalError = (detail) => {
       console.warn('[Plasma Harvest] Erro fatal no hls.js:', detail);
       destroyHlsInstance();
+      if (isAudioRestore) {
+        const srvLabel = EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId;
+        console.warn(`[Plasma AudioSearch] Restore falhou (${detail}); reconectando via embed em ${srvLabel}`);
+        toast(`Reconectando ao ${srvLabel}…`);
+        navigatePlayerToEmbed(restoreEmbedUrl);
+        return;
+      }
       if (!tryNextHarvestServer('erro ao reproduzir stream')) {
         toast('Player próprio indisponível para este servidor');
       }
@@ -760,14 +1202,56 @@
         console.log('[Plasma Harvest] Manifesto HLS carregado com sucesso:', rawStreamUrl);
         syncHlsTracksToState(hls);
         renderCustomQualityMenu(hls, video);
+
+        // FIX 1: verificador reutilizável (imediato + AUDIO_TRACKS_UPDATED + deadline 8s)
+        if (state.player.audioSearch?.active && !isAudioRestore) {
+          checkAudioSearchFor(hls, 'MANIFEST_PARSED');
+          return;
+        }
+
+        // FIX 5a: aplica preferência de idioma salva por série/título (no máximo 1 tentativa automática por título)
+        if (!isAudioRestore && !state.player.audioSearch?.active && state.player.item?.tmdbId) {
+          const titleKey = `${state.player.item.tmdbId}:${state.player.item.type}:${state.player.season}:${state.player.episode}`;
+          const savedCode = getTitleAudioPref(state.player.item);
+          if (savedCode && state.player.autoAudioTriedForKey !== titleKey) {
+            state.player.autoAudioTriedForKey = titleKey;
+            const savedLang = AUDIO_LANGUAGES.find((l) => l.code === savedCode) || { code: savedCode, label: savedCode };
+            const matchIdx = findMatchingHlsAudioTrack(hls, savedCode);
+            if (matchIdx >= 0) {
+              hls.audioTrack = matchIdx;
+              state.player.activeAudioKey = `native:hls:${matchIdx}`;
+              state.player.activeAudioLabel = hls.audioTracks[matchIdx]?.name || savedLang.label;
+              renderAudioPopover();
+              console.log(`[Plasma AudioPref] Aplicado direto (${savedCode}) no manifest de ${state.player.item.title}`);
+            } else {
+              console.log(`[Plasma AudioPref] Preferência (${savedCode}) ausente neste servidor — iniciando busca automática.`);
+              toast(`Aplicando seu idioma salvo (${savedLang.label})…`);
+              startAudioLanguageSearch(savedLang, { silentIfMissing: true });
+              return;
+            }
+          }
+        }
+
         video.play().catch(() => {});
         if (state.player.activeSubVtt) {
           applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang);
         }
-        toast('Reproduzindo no player próprio (sem anúncios do servidor)', 'success');
+        if (!isAudioRestore) {
+          toast('Reproduzindo no player próprio (sem anúncios do servidor)', 'success');
+        }
       });
-      hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, () => syncHlsTracksToState(hls));
-      hls.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, () => syncHlsTracksToState(hls));
+      hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, () => {
+        syncHlsTracksToState(hls);
+        if (state.player.audioSearch?.active && state.player.hlsInstance === hls) {
+          checkAudioSearchFor(hls, 'AUDIO_TRACKS_UPDATED');
+        }
+      });
+      hls.on(window.Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
+        syncHlsTracksToState(hls);
+        if (state.player.audioSearch?.active && state.player.audioSearch.wantSubtitle && state.player.hlsInstance === hls) {
+          checkAudioSearchFor(hls, 'SUBTITLE_TRACKS_UPDATED');
+        }
+      });
       hls.on(window.Hls.Events.ERROR, (_ev, data) => {
         if (data?.fatal) {
           if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
@@ -1191,7 +1675,7 @@
 
     viewport.appendChild(video);
     state.player.nativeVideoEl = video;
-    bindCustomPlayerBar(video);
+    bindCustomPlayerBar(video, streamUrl, /\.m3u8(\?|$)/i.test(streamUrl));
     renderCustomQualityMenu(null, video);
     video.play().catch(() => {});
   }
@@ -1289,7 +1773,7 @@
   }
 
   let customBarHideTimer = null;
-  function bindCustomPlayerBar(video) {
+  function bindCustomPlayerBar(video, previewSourceUrl = '', previewIsHls = false) {
     const stage = $('playerStage');
     const customBar = $('customPlayerBar');
     const timeline = $('segmentedTimeline');
@@ -1466,9 +1950,17 @@
         if (!hoverTip || !video.duration) return;
         const rect = timeline.getBoundingClientRect();
         const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-        hoverTip.textContent = formatPlayerTime(frac * video.duration);
-        hoverTip.style.left = `${frac * 100}%`;
+        const hoverSec = frac * video.duration;
+        const timeEl = $('cpbHoverTime');
+        if (timeEl) timeEl.textContent = formatPlayerTime(hoverSec);
+        else hoverTip.textContent = formatPlayerTime(hoverSec);
+        const minPct = rect.width > 0 ? (88 / rect.width) * 100 : 8;
+        const clampedPct = Math.max(minPct, Math.min(100 - minPct, frac * 100));
+        hoverTip.style.left = `${clampedPct}%`;
         hoverTip.classList.remove('hidden');
+        if (previewSourceUrl) {
+          requestScrubPreviewFrame(hoverSec, previewSourceUrl, previewIsHls);
+        }
       };
       timeline.onmouseleave = () => hoverTip?.classList.add('hidden');
     }
@@ -1606,7 +2098,8 @@
       }
 
       if (autoApplyPreferred && state.player.nativeAudioTracks.length > 1) {
-        const pref = localStorage.getItem('plasma_pref_audio') || '';
+        const titlePref = getTitleAudioPref(state.player.item);
+        const pref = titlePref ? `preset:${titlePref}` : localStorage.getItem('plasma_pref_audio') || '';
         if (pref.startsWith('preset:') && pref !== 'preset:auto') {
           const langCode = pref.slice('preset:'.length);
           const preset = AUDIO_LANGUAGES.find((l) => l.code === langCode);
@@ -1667,7 +2160,7 @@
 
     const blocks = [];
     if (state.player.nativeAudioTracks.length) {
-      blocks.push('<div class="track-section-label">Faixas detectadas no player</div>');
+      blocks.push('<div class="track-section-label">Faixas detectadas neste servidor</div>');
       state.player.nativeAudioTracks.forEach((t, i) => {
         const key = `native:${t.engine}:${t.index}`;
         const active = state.player.activeAudioKey === key || (t.active && !state.player.activeAudioKey.startsWith('native:'));
@@ -1678,8 +2171,11 @@
             <span class="track-opt-tag">Ao vivo</span>
           </button>`);
       });
-      blocks.push('<div class="track-section-label">Idiomas de dublagem</div>');
     }
+    if (state.player.open && state.player.nativeAudioTracks.length <= 1) {
+      blocks.push('<div class="muted small" style="padding:6px 12px 2px; line-height:1.4;">Este servidor entregou apenas 1 faixa de áudio (original). Para tentar dublagem em português, troque de servidor em <strong>Servidores</strong>.</div>');
+    }
+    blocks.push('<div class="track-section-label">Preferência de idioma</div>');
 
     for (const lang of AUDIO_LANGUAGES) {
       const key = `preset:${lang.code}`;
@@ -1712,6 +2208,7 @@
         }
         state.player.activeAudioKey = `native:${track.engine}:${track.index}`;
         state.player.activeAudioLabel = track.label;
+        if (track.language) saveTitleAudioPref(state.player.item, track.language);
         renderAudioPopover();
         toast(`Áudio alterado para ${track.label}`, 'success');
       };
@@ -1728,6 +2225,32 @@
         localStorage.setItem('plasma_pref_audio_label', state.player.activeAudioLabel);
         renderAudioPopover();
 
+        const hls = state.player.hlsInstance;
+        if (state.player.kind === 'native' && hls && Array.isArray(hls.audioTracks) && hls.audioTracks.length) {
+          if (lang.code === 'auto') {
+            cancelAudioLanguageSearch();
+            hls.audioTrack = 0;
+            state.player.activeAudioLabel = hls.audioTracks[0]?.name || 'Original';
+            renderAudioPopover();
+            toast(`Áudio: ${state.player.activeAudioLabel}`, 'success');
+            return;
+          }
+          const targetIdx = findMatchingHlsAudioTrack(hls, lang.code);
+          if (targetIdx >= 0) {
+            cancelAudioLanguageSearch();
+            hls.audioTrack = targetIdx;
+            state.player.activeAudioKey = `native:hls:${targetIdx}`;
+            state.player.activeAudioLabel = hls.audioTracks[targetIdx].name || lang.label;
+            saveTitleAudioPref(state.player.item, lang.code);
+            renderAudioPopover();
+            toast(`Áudio alterado para ${state.player.activeAudioLabel}!`, 'success');
+            return;
+          }
+          closeModal('audioPopover');
+          startAudioLanguageSearch(lang);
+          return;
+        }
+
         const wcId = getActiveWebviewId();
         if (isElectron && wcId && lang.code !== 'auto') {
           const res = await window.plasmaBridge.setPlayerAudioTrack(wcId, {
@@ -1735,21 +2258,34 @@
             label: lang.label,
           });
           if (res?.switched) {
+            cancelAudioLanguageSearch();
             state.player.activeAudioLabel = res.matchedLabel || lang.label;
+            saveTitleAudioPref(state.player.item, lang.code);
             renderAudioPopover();
             toast(`Áudio alterado para ${state.player.activeAudioLabel}!`, 'success');
             return;
           }
-          toast(`Preferência salva (${lang.label}). Tente outro servidor caso este não tenha a dublagem.`);
-        } else if (state.player.kind === 'native' && state.player.nativeVideoEl?.audioTracks?.length) {
+          closeModal('audioPopover');
+          startAudioLanguageSearch(lang);
+        } else if (state.player.kind === 'native' && state.player.nativeVideoEl?.audioTracks?.length > 1) {
           const code2 = lang.code.slice(0, 2).toLowerCase();
+          let found = false;
           for (const tr of state.player.nativeVideoEl.audioTracks) {
-            tr.enabled = String(tr.language || '').toLowerCase().startsWith(code2);
+            const match = String(tr.language || '').toLowerCase().startsWith(code2);
+            tr.enabled = match;
+            if (match) found = true;
           }
-          toast(`Idioma de áudio: ${lang.label}`, 'success');
+          if (found) {
+            cancelAudioLanguageSearch();
+            saveTitleAudioPref(state.player.item, lang.code);
+            toast(`Idioma de áudio: ${lang.label}`, 'success');
+          } else {
+            closeModal('audioPopover');
+            startAudioLanguageSearch(lang);
+          }
         } else {
           closeModal('audioPopover');
-          toast(`Preferência de áudio salva (${lang.label}). Se o servidor atual não tiver dublagem, troque em Servidores ▾.`, 'success');
+          startAudioLanguageSearch(lang);
         }
       };
     });
@@ -2301,14 +2837,14 @@
     blocks.push(`
       <button type="button" class="track-option ${state.player.serverId === 'archive' ? 'active' : ''}" data-srv-archive="1">
         <span class="track-check">${state.player.serverId === 'archive' ? '✓' : ''}</span>
-        <span class="track-opt-label">🌐 Internet Archive</span>
+        <span class="track-opt-label">Internet Archive</span>
       </button>`);
 
     for (const r of extraRepos) {
       blocks.push(`
         <button type="button" class="track-option" data-srv-repo="${r.id}" data-srv-rname="${esc(r.name)}">
           <span class="track-check"></span>
-          <span class="track-opt-label">📚 ${esc(r.name)}</span>
+          <span class="track-opt-label">${esc(r.name)}</span>
           ${r.status === 'pending' ? '<span class="track-opt-tag">Privado</span>' : ''}
         </button>`);
     }
@@ -2319,6 +2855,7 @@
       btn.onclick = (e) => {
         e.stopPropagation();
         $('serverPopover').classList.add('hidden');
+        cancelAudioLanguageSearch();
         state.player.kind = 'embed';
         state.player.serverId = btn.dataset.srv;
         state.player.triedServers = new Set([btn.dataset.srv]);
@@ -2449,6 +2986,38 @@
     });
   }
 
+  // Resolve tmdbId sob demanda quando o usuário clica num card vindo da AniList
+  async function resolveAniListItemToTmdb(item) {
+    if (!item || item.tmdbId || item.source !== 'anilist') return item;
+    const candidates = [item.title, item.originalTitle].filter(Boolean);
+    const wantedType = item.type === 'movie' ? 'movie' : 'tv';
+    const wantedYear = String(item.year || '').slice(0, 4);
+    for (const q of candidates) {
+      try {
+        const res = await api(`/api/online/search?q=${encodeURIComponent(q)}&scope=title&media=${wantedType === 'movie' ? 'movie' : 'anime'}&page=1`);
+        const list = res?.results || [];
+        const best =
+          list.find((r) => wantedYear && String(r.year || '').slice(0, 4) === wantedYear && r.type === wantedType) ||
+          list.find((r) => r.type === wantedType) ||
+          list[0];
+        if (best?.tmdbId) {
+          item.tmdbId = Number(best.tmdbId);
+          item.type = best.type || wantedType;
+          return item;
+        }
+      } catch {}
+    }
+    try {
+      const res = await api(`/api/online/search?q=${encodeURIComponent(item.title || item.originalTitle || '')}&scope=title&media=all&page=1`);
+      const best = (res?.results || [])[0];
+      if (best?.tmdbId) {
+        item.tmdbId = Number(best.tmdbId);
+        item.type = best.type || wantedType;
+      }
+    } catch {}
+    return item;
+  }
+
   async function openOnlinePlayer(item) {
     if (!item) return;
     if (item.source === 'archive') return openArchiveItemPlayer(item);
@@ -2459,6 +3028,13 @@
         return;
       }
       return openCustomItemPlayer(item);
+    }
+    if (item.source === 'anilist' && !item.tmdbId) {
+      toast(`Localizando "${item.title}" para reprodução...`);
+      await resolveAniListItemToTmdb(item);
+      if (!item.tmdbId) {
+        return toast(`Não foi possível encontrar "${item.title}" no TMDB para reprodução.`);
+      }
     }
 
     closeAllTrackPopovers();
@@ -2472,9 +3048,10 @@
     state.player.nativeAudioTracks = [];
     state.player.nativeTextTracks = [];
     state.player.subDelay = 0;
+    state.player.autoAudioTriedForKey = '';
 
     $('playerPanel').classList.remove('hidden');
-    $('playerModeBadge').textContent = item.type === 'tv' ? '📺 Série / Anime' : '🎬 Filme';
+    $('playerModeBadge').textContent = item.type === 'tv' ? 'Série / Anime' : 'Filme';
     $('playerTitle').textContent = item.title;
     $('playerEpisodePicker').innerHTML = '';
     $('playerEpisodesDrawer').classList.add('hidden');
@@ -2582,7 +3159,7 @@
     state.player.open = true;
     state.player.item = item;
     $('playerPanel').classList.remove('hidden');
-    $('playerModeBadge').textContent = '🌐 Internet Archive';
+    $('playerModeBadge').textContent = 'Internet Archive';
     $('playerTitle').textContent = item.title;
     $('playerEpisodePicker').innerHTML = '';
     $('playerEpisodesDrawer').classList.add('hidden');
@@ -2655,7 +3232,7 @@
     state.player.open = true;
     state.player.item = item;
     $('playerPanel').classList.remove('hidden');
-    $('playerModeBadge').textContent = `🔗 ${item.category || 'Meu Link'}`;
+    $('playerModeBadge').textContent = item.category || 'Meu Link';
     $('playerTitle').textContent = item.title;
     $('playerEpisodePicker').innerHTML = '';
     $('playerEpisodesDrawer').classList.add('hidden');
@@ -2711,6 +3288,7 @@
     if (!state.player.open) return;
     closeAllTrackPopovers();
     clearPlayerTimers();
+    cancelAudioLanguageSearch();
     stopHarvestSession({ clearSlot: true });
     destroyHlsInstance();
     if (state.player.fullScreen) {
@@ -2748,11 +3326,21 @@
         ? 'Archive'
         : item.source === 'offline'
           ? 'Offline'
-          : item.source === 'custom'
-            ? item.category || 'Link'
-            : item.type === 'tv'
-              ? 'Série'
-              : 'Filme');
+          : item.source === 'anilist'
+            ? (item.latestEpisode > 0
+                ? `Ep ${item.latestEpisode}`
+                : item.countryCode === 'CN'
+                  ? 'Donghua'
+                  : item.countryCode === 'KR'
+                    ? 'Aeni'
+                    : item.type === 'movie'
+                      ? 'Filme'
+                      : 'Anime')
+            : item.source === 'custom'
+              ? item.category || 'Link'
+              : item.type === 'tv'
+                ? 'Série'
+                : 'Filme');
     const year = String(item.year || '').slice(0, 4);
     const rating = Number(item.rating || 0);
     const canDelete = (item.source === 'custom' || item.source === 'offline') && item.id;
@@ -2777,10 +3365,10 @@
           ${
             item.tmdbId
               ? `<div class="card-quick-actions">
-                  <button type="button" class="card-action-btn" data-card-info="${idx}" title="Ficha técnica antes do play">ⓘ</button>
+                  <button type="button" class="card-action-btn" data-card-info="${idx}" title="Ficha técnica antes do play">i</button>
                   <div style="display:flex; gap:4px;">
                     <button type="button" class="card-action-btn" data-card-watched="${idx}" title="Marcar como já visto">✓</button>
-                    <button type="button" class="card-action-btn danger" data-card-hide="${idx}" title="Ocultar título deste perfil">🙈</button>
+                    <button type="button" class="card-action-btn danger" data-card-hide="${idx}" title="Ocultar título deste perfil">×</button>
                   </div>
                 </div>`
               : ''
@@ -2820,8 +3408,8 @@
         ${item.tmdbId ? `<button type="button" class="btn btn-glass card-sheet-btn" id="sheetBtnInfo">ⓘ Ficha técnica</button>` : ''}
         ${item.tmdbId ? `<button type="button" class="btn btn-glass card-sheet-btn" id="sheetBtnList">${inList ? '✓ Na Minha Lista' : '+ Adicionar à Minha Lista'}</button>` : ''}
         ${item.tmdbId ? `<button type="button" class="btn btn-glass card-sheet-btn" id="sheetBtnWatched">${watched ? '↩ Desmarcar como visto' : '✓ Marcar como visto'}</button>` : ''}
-        ${item.tmdbId ? `<button type="button" class="btn btn-danger card-sheet-btn" id="sheetBtnHide">🙈 Ocultar deste perfil</button>` : ''}
-        ${canDelete ? `<button type="button" class="btn btn-danger card-sheet-btn" id="sheetBtnDelete">🗑 Remover item</button>` : ''}
+        ${item.tmdbId ? `<button type="button" class="btn btn-danger card-sheet-btn" id="sheetBtnHide">Ocultar deste perfil</button>` : ''}
+        ${canDelete ? `<button type="button" class="btn btn-danger card-sheet-btn" id="sheetBtnDelete">Remover item</button>` : ''}
       </div>`;
 
     openModal('cardActionSheet');
@@ -2899,10 +3487,12 @@
     container.querySelectorAll('[data-card-info]').forEach((btn) => {
       if (btn.dataset.bound === '1') return;
       btn.dataset.bound = '1';
-      btn.onclick = (e) => {
+      btn.onclick = async (e) => {
         e.stopPropagation();
         const item = sourceList[Number(btn.dataset.cardInfo)];
-        if (item) openInfoPreviewModal(item);
+        if (!item) return;
+        if (item.source === 'anilist' && !item.tmdbId) await resolveAniListItemToTmdb(item);
+        if (item.tmdbId) openInfoPreviewModal(item);
       };
     });
     container.querySelectorAll('[data-card-watched]').forEach((btn) => {
@@ -3064,13 +3654,48 @@
   }
 
   // ---------- Discover Paginado ----------
+  function kidsLimitLabel(profile) {
+    if (!profile?.is_kids) return '';
+    const mr = ['L', '10', '12'].includes(String(profile.max_rating)) ? String(profile.max_rating) : '12';
+    return mr === 'L' ? 'Livre' : `${mr}+`;
+  }
+
+  function applyKidsCertSelectConstraints() {
+    const sel = $('discoverCertSelect');
+    if (!sel) return;
+    const isKids = Boolean(state.currentProfile?.is_kids);
+    const maxR = isKids && ['L', '10', '12'].includes(String(state.currentProfile?.max_rating)) ? String(state.currentProfile.max_rating) : '12';
+    const order = ['', 'L', '10', '12', '14', '16', '18'];
+    const maxIdx = order.indexOf(maxR);
+    Array.from(sel.options).forEach((opt) => {
+      if (!isKids) {
+        opt.disabled = false;
+        opt.hidden = false;
+        return;
+      }
+      const idx = order.indexOf(opt.value);
+      const allowed = idx > 0 && idx <= maxIdx;
+      opt.disabled = !allowed;
+      opt.hidden = !allowed;
+    });
+    if (isKids) {
+      const curIdx = order.indexOf(sel.value);
+      if (curIdx <= 0 || curIdx > maxIdx) sel.value = maxR;
+    }
+  }
+
   function renderDiscoverSubcats() {
     const cfg = DISCOVER_CONFIG[state.discover.category];
     if (!cfg) return;
+    applyKidsCertSelectConstraints();
+    const kidsBannedSubs = new Set(['horror', 'thriller', 'crime', 'war', 'war_politics', 'adult', 'seinen', 'psychological', 'mystery']);
+    const visibleSubcats = state.currentProfile?.is_kids
+      ? cfg.subcats.filter((sc) => !kidsBannedSubs.has(sc.id))
+      : cfg.subcats;
     $('discoverTitle').textContent = cfg.title;
     $('discoverSortSelect').value = state.discover.sort;
     const wrap = $('discoverSubcats');
-    wrap.innerHTML = cfg.subcats
+    wrap.innerHTML = visibleSubcats
       .map(
         (sc) =>
           `<button type="button" class="chip ${sc.id === state.discover.sub ? 'active' : ''}" data-subcat="${esc(sc.id)}">${esc(sc.label)}</button>`
@@ -3441,12 +4066,12 @@
       rowsEl.innerHTML = `
         <div class="discover-header glass-panel" style="margin-bottom:18px;">
           <div class="discover-header-top">
-            <h2 style="margin:0;">⭐ Minhas Listas</h2>
+            <h2 style="margin:0;">Minhas Listas</h2>
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="button" class="chip ${tab === 'favorites' ? 'active' : ''}" data-wl-tab="favorites">❤️ Favoritos (${favCount})</button>
-              <button type="button" class="chip ${tab === 'later' ? 'active' : ''}" data-wl-tab="later">🕒 Ver mais tarde (${laterCount})</button>
-              <button type="button" class="chip ${tab === 'waitlist' ? 'active' : ''}" data-wl-tab="waitlist">🔔 Lista de espera (${waitCount})</button>
-              <button type="button" class="chip ${tab === 'downloads' ? 'active' : ''}" data-wl-tab="downloads">💾 Baixados (${dlCount})</button>
+              <button type="button" class="chip ${tab === 'favorites' ? 'active' : ''}" data-wl-tab="favorites">Favoritos (${favCount})</button>
+              <button type="button" class="chip ${tab === 'later' ? 'active' : ''}" data-wl-tab="later">Ver mais tarde (${laterCount})</button>
+              <button type="button" class="chip ${tab === 'waitlist' ? 'active' : ''}" data-wl-tab="waitlist">Lista de espera (${waitCount})</button>
+              <button type="button" class="chip ${tab === 'downloads' ? 'active' : ''}" data-wl-tab="downloads">Baixados (${dlCount})</button>
             </div>
           </div>
         </div>
@@ -3538,7 +4163,7 @@
       htmlBlocks.push(`
         <div class="online-row">
           <div class="online-row-head">
-            <h3 class="online-row-title">✨ Recomendado para você</h3>
+            <h3 class="online-row-title">Recomendado para você</h3>
             <span class="muted small">${esc(state.recommendations.reason || '')}</span>
           </div>
           <div class="online-row-wrap">
@@ -3806,7 +4431,12 @@
     $('profilePinInput').value = '';
     $('newMasterPinInput').value = '';
     $('profileIsKidsInput').checked = Boolean(profileToEdit?.is_kids);
-    $('profileMaxRatingInput').value = profileToEdit?.max_rating || '10';
+    const savedMax = ['L', '10', '12'].includes(String(profileToEdit?.max_rating)) ? String(profileToEdit.max_rating) : '12';
+    $('profileMaxRatingInput').value = savedMax;
+    $('profileMaxRatingInput').disabled = !$('profileIsKidsInput').checked;
+    $('profileIsKidsInput').onchange = () => {
+      $('profileMaxRatingInput').disabled = !$('profileIsKidsInput').checked;
+    };
     $('profileKidsSection').classList.toggle('hidden', Boolean(profileToEdit?.is_master));
     $('masterPinSetupBox').classList.toggle('hidden', !mustSetupMasterPin);
     $('newMasterPinInput').required = mustSetupMasterPin;
@@ -3856,7 +4486,7 @@
       .map(
         (p) => `
         <div class="profile-card" data-profile-id="${p.id}">
-          ${p.is_master ? '<span class="profile-badge-master">MASTER</span>' : p.is_kids ? '<span class="profile-badge-kids">KIDS</span>' : ''}
+          ${p.is_master ? '<span class="profile-badge-master">MASTER</span>' : p.is_kids ? `<span class="profile-badge-kids">KIDS · ${esc(kidsLimitLabel(p))}</span>` : ''}
           ${p.has_pin ? '<span class="profile-pin-dot" title="Protegido por PIN">🔒</span>' : ''}
           <div class="profile-avatar-box" style="background:${esc(p.color || '#8b5cf6')}">${esc(p.avatar || '🎬')}</div>
           <span>${esc(p.name)}</span>
@@ -3890,12 +4520,16 @@
 
   async function selectProfile(profile, showToastMsg = false) {
     state.currentProfile = profile;
+    state.rowCache.clear();
+    state.heroItems = [];
+    state.heroItem = null;
     localStorage.setItem('plasma_profile_id', String(profile.id));
     $('profileGate').classList.add('hidden');
     $('currentProfileAvatar').textContent = profile.avatar || '🎬';
     $('currentProfileAvatar').style.background = profile.color || '#8b5cf6';
-    $('currentProfileName').textContent = profile.is_kids ? `${profile.name} (Kids)` : profile.name;
-    if (showToastMsg) toast(`Perfil: ${profile.name}`, 'success');
+    $('currentProfileName').textContent = profile.is_kids ? `${profile.name} (${kidsLimitLabel(profile)})` : profile.name;
+    applyKidsCertSelectConstraints();
+    if (showToastMsg) toast(`Perfil: ${profile.name}${profile.is_kids ? ` · Kids até ${kidsLimitLabel(profile)}` : ''}`, 'success');
 
     const [info, watchlist, history, flags, prefs, recs, favorites, waitlistItems, userRatings] = await Promise.all([
       api('/api/info'),
@@ -3945,7 +4579,7 @@
           <div style="display:flex; align-items:center; gap:10px;">
             <span style="width:28px;height:28px;border-radius:50%;background:${esc(p.color)};display:inline-flex;align-items:center;justify-content:center;">${esc(p.avatar)}</span>
             <div>
-              <strong>${esc(p.name)}</strong> ${p.is_master ? '<span class="pill-tag pill-accent">Master</span>' : ''} ${p.is_kids ? '<span class="pill-tag">Kids</span>' : ''} ${p.has_pin ? '🔒' : ''}
+              <strong>${esc(p.name)}</strong> ${p.is_master ? '<span class="pill-tag pill-accent">Master</span>' : ''} ${p.is_kids ? `<span class="pill-tag">Kids · ${esc(kidsLimitLabel(p))}</span>` : ''} ${p.has_pin ? '🔒' : ''}
             </div>
           </div>
           <div style="display:flex; gap:6px;">
@@ -4483,11 +5117,16 @@
           }
           if (state.currentProfile && String(state.currentProfile.id) === editId) {
             state.currentProfile = { ...state.currentProfile, ...updated };
+            state.rowCache.clear();
+            state.heroItems = [];
+            state.heroItem = null;
             $('currentProfileAvatar').textContent = state.currentProfile.avatar || '🎬';
             $('currentProfileAvatar').style.background = state.currentProfile.color || '#8b5cf6';
             $('currentProfileName').textContent = state.currentProfile.is_kids
-              ? `${state.currentProfile.name} (Kids)`
+              ? `${state.currentProfile.name} (${kidsLimitLabel(state.currentProfile)})`
               : state.currentProfile.name;
+            applyKidsCertSelectConstraints();
+            renderCurrentView();
           }
           toast('Perfil atualizado!', 'success');
         } else {
@@ -4536,14 +5175,51 @@
       } else if (e.key.toLowerCase() === 'f' && !inInput && state.player.open) {
         e.preventDefault();
         setPlayerFullScreen(!state.player.fullScreen);
+      } else if (!inInput && state.player.open && (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'j')) {
+        e.preventDefault();
+        if (state.player.kind === 'native' && state.player.nativeVideoEl) {
+          const v = state.player.nativeVideoEl;
+          v.currentTime = Math.max(0, (v.currentTime || 0) - 10);
+          showPlayerOsd('-10s');
+        } else if (isElectron) {
+          const wcId = getActiveWebviewId();
+          if (wcId) window.plasmaBridge.seekPlayerBy(wcId, -10).catch(() => {});
+          showPlayerOsd('-10s');
+        }
+      } else if (!inInput && state.player.open && (e.key === 'ArrowRight' || e.key.toLowerCase() === 'l')) {
+        e.preventDefault();
+        if (state.player.kind === 'native' && state.player.nativeVideoEl) {
+          const v = state.player.nativeVideoEl;
+          const dur = v.duration && Number.isFinite(v.duration) ? v.duration : Infinity;
+          v.currentTime = Math.min(dur - 0.5, (v.currentTime || 0) + 10);
+          showPlayerOsd('+10s');
+        } else if (isElectron) {
+          const wcId = getActiveWebviewId();
+          if (wcId) window.plasmaBridge.seekPlayerBy(wcId, 10).catch(() => {});
+          showPlayerOsd('+10s');
+        }
+      } else if (!inInput && state.player.open && e.key === 'ArrowUp' && state.player.kind === 'native' && state.player.nativeVideoEl) {
+        e.preventDefault();
+        const v = state.player.nativeVideoEl;
+        v.muted = false;
+        v.volume = Math.min(1, Number(((v.volume || 0) + 0.1).toFixed(2)));
+        showPlayerOsd(`Volume ${Math.round(v.volume * 100)}%`);
+      } else if (!inInput && state.player.open && e.key === 'ArrowDown' && state.player.kind === 'native' && state.player.nativeVideoEl) {
+        e.preventDefault();
+        const v = state.player.nativeVideoEl;
+        v.volume = Math.max(0, Number(((v.volume || 0) - 0.1).toFixed(2)));
+        v.muted = v.volume === 0;
+        showPlayerOsd(v.muted ? 'Mudo' : `Volume ${Math.round(v.volume * 100)}%`);
       } else if ((e.key === ' ' || e.key.toLowerCase() === 'k') && !inInput && state.player.open && state.player.kind === 'native' && state.player.nativeVideoEl) {
         e.preventDefault();
         const v = state.player.nativeVideoEl;
-        if (v.paused) v.play().catch(() => {});
-        else v.pause();
+        if (v.paused) { v.play().catch(() => {}); showPlayerOsd('Reproduzindo'); }
+        else { v.pause(); showPlayerOsd('Pausado'); }
       } else if (e.key.toLowerCase() === 'm' && !inInput && state.player.open && state.player.kind === 'native' && state.player.nativeVideoEl) {
         e.preventDefault();
-        state.player.nativeVideoEl.muted = !state.player.nativeVideoEl.muted;
+        const v = state.player.nativeVideoEl;
+        v.muted = !v.muted;
+        showPlayerOsd(v.muted ? 'Mudo' : `Volume ${Math.round((v.volume || 1) * 100)}%`);
       }
     });
 

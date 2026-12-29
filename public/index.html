@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=57" />
+  <link rel="stylesheet" href="./styles.css?v=64" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -43,7 +43,7 @@
       </form>
       <div class="auth-downloads-row">
         <button type="button" id="btnOpenDownloadsAuth" class="auth-dl-link">
-          📲 Baixar app (Android · Apple · Linux · Windows)
+          Baixar app (Android · Apple · Linux · Windows)
         </button>
       </div>
     </div>
@@ -60,7 +60,7 @@
       <div id="profileGrid" class="profile-grid"></div>
       <div class="profile-gate-actions">
         <button id="btnAddProfileOpen" class="btn btn-glass">+ Novo Perfil</button>
-        <button id="btnManageProfilesGate" class="btn btn-glass">⚙ Gerenciar Perfis (Master)</button>
+        <button id="btnManageProfilesGate" class="btn btn-glass">Gerenciar Perfis (Master)</button>
       </div>
     </div>
   </div>
@@ -78,6 +78,7 @@
           <button class="nav-link active" data-section="all">Início</button>
           <button class="nav-link" data-section="movies">Filmes</button>
           <button class="nav-link" data-section="series">Séries</button>
+          <button class="nav-link" data-section="animations">Animações</button>
           <button class="nav-link" data-section="anime">Animes</button>
           <button class="nav-link" data-section="watchlist">Minha Lista</button>
           <button class="nav-link" data-section="acervo">Acervo</button>
@@ -142,7 +143,7 @@
           Para carregar filmes, séries, animes, elenco e busca completa, adicione sua chave API do TMDB nas configurações.
         </p>
       </div>
-      <button type="button" id="btnBannerSettings" class="btn btn-accent btn-sm">⚙ Configurar TMDB</button>
+      <button type="button" id="btnBannerSettings" class="btn btn-accent btn-sm">Configurar TMDB</button>
     </div>
 
     <!-- Player Embutido + Informações da Mídia abaixo -->
@@ -155,7 +156,7 @@
 
         <div class="player-head-actions">
           <button id="btnHarvestMode" type="button" class="btn btn-glass btn-sm harvest-mode-btn hidden" title="Modo Colheita: captura o stream .m3u8 e toca no player próprio do Plasma (sem iframe)">
-            <span>⚡ Próprio</span>
+            <span>Próprio</span>
             <span id="harvestCountBadge" class="harvest-count-badge">0</span>
           </button>
           <button id="btnServerMenu" class="btn btn-glass btn-sm" title="Trocar servidor (inclui Archive e Repositórios)">
@@ -176,10 +177,16 @@
             <!-- Botão flutuante Skip Intro/Outro -->
             <button id="btnSkipSegment" class="skip-segment-btn hidden" type="button">Skip Intro</button>
 
+            <!-- Feedback OSD dos atalhos de teclado (volume, -10s/+10s, play/pause, mudo) -->
+            <div id="playerOsdBadge" class="player-osd-badge hidden" aria-live="polite"></div>
+
             <!-- Barra unificada do player próprio (1 única linha de progresso + controles abaixo dela) -->
             <div id="customPlayerBar" class="custom-player-bar hidden">
               <div id="segmentedTimeline" class="segmented-timeline hidden" aria-label="Progresso do vídeo">
-                <div id="cpbHoverTip" class="cpb-hover-tip hidden">0:00</div>
+                <div id="cpbHoverTip" class="cpb-hover-tip hidden">
+                  <canvas id="cpbPreviewCanvas" width="160" height="90"></canvas>
+                  <span id="cpbHoverTime">0:00</span>
+                </div>
                 <div class="seg-track" data-seg="intro" style="flex:0.08;" title="Intro"><span class="seg-fill" id="segFillIntro"></span></div>
                 <div class="seg-track" data-seg="main" style="flex:0.84;" title="Conteúdo"><span class="seg-fill" id="segFillMain"></span></div>
                 <div class="seg-track" data-seg="outro" style="flex:0.08;" title="Créditos / Outro"><span class="seg-fill" id="segFillOutro"></span></div>
@@ -246,14 +253,14 @@
               <button id="btnPlayerWatchlist" class="btn btn-glass btn-sm hidden">+ Lista</button>
             </div>
             <span class="player-shortcuts-hint" aria-hidden="true">
-              <kbd>←</kbd><kbd>→</kbd> 10s · <kbd>F</kbd> Tela cheia · <kbd>Esc</kbd> Fechar
+              <kbd>←</kbd><kbd>→</kbd> 10s · <kbd>↑</kbd><kbd>↓</kbd> Vol · <kbd>Espaço</kbd> Play · <kbd>F</kbd> Tela cheia · <kbd>Esc</kbd> Fechar
             </span>
           </div>
 
           <!-- Dica discreta para quem está no navegador comum (oculta no App Android v2.7 e no Electron Desktop) -->
           <div id="browserShieldTip" class="browser-shield-tip hidden">
-            <span>🛡 Usando pelo navegador? Para <strong>zero redirecionamentos e zero anúncios</strong>, use o App Plasma ou DNS <code>family.adguard-dns.com</code>.</span>
-            <button type="button" id="btnBrowserTipApps" class="btn btn-glass btn-sm">📲 Baixar App</button>
+            <span>Usando pelo navegador? Para <strong>zero redirecionamentos e zero anúncios</strong>, use o App Plasma ou DNS <code>family.adguard-dns.com</code>.</span>
+            <button type="button" id="btnBrowserTipApps" class="btn btn-glass btn-sm">Baixar App</button>
           </div>
         </div>
 
@@ -274,12 +281,13 @@
     <!-- Spotlight Hero -->
     <section id="heroSection" class="hero-wrap hidden"></section>
 
-    <!-- Catálogo Completo Paginado (Filmes / Séries / Animes) -->
+    <!-- Catálogo Completo Paginado (Filmes / Séries / Animações / Animes) -->
     <section id="discoverSection" class="discover-section hidden">
       <div class="discover-header glass-panel">
         <div class="mobile-catalog-tabs" role="tablist" aria-label="Tipo de catálogo">
           <button type="button" class="mobile-cat-tab" data-section="movies">Filmes</button>
           <button type="button" class="mobile-cat-tab" data-section="series">Séries</button>
+          <button type="button" class="mobile-cat-tab" data-section="animations">Animações</button>
           <button type="button" class="mobile-cat-tab" data-section="anime">Animes</button>
         </div>
         <div class="discover-header-top">
@@ -301,6 +309,7 @@
               <option value="pt">Português</option>
               <option value="en">Inglês</option>
               <option value="ja">Japonês</option>
+              <option value="zh">Chinês</option>
               <option value="ko">Coreano</option>
               <option value="es">Espanhol</option>
               <option value="fr">Francês</option>
@@ -340,15 +349,15 @@
       <div class="discover-header glass-panel">
         <div class="discover-header-top">
           <div>
-            <h2>📚 Acervo · Internet Archive &amp; Meus Links</h2>
+            <h2>Acervo · Internet Archive &amp; Meus Links</h2>
             <p class="muted small" style="margin:4px 0 0;">
               Pesquise documentários, clássicos e arquivos raros no <strong>Internet Archive</strong> ou adicione seus próprios links de filmes, séries e repositórios.
             </p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="chip active" data-acervo-tab="archive">🌐 Internet Archive</button>
-            <button type="button" class="chip" data-acervo-tab="custom">🔗 Meus Links &amp; Repositórios</button>
-            <button type="button" class="chip" data-acervo-tab="offline">💾 Downloads Offline</button>
+            <button type="button" class="chip active" data-acervo-tab="archive">Internet Archive</button>
+            <button type="button" class="chip" data-acervo-tab="custom">Meus Links &amp; Repositórios</button>
+            <button type="button" class="chip" data-acervo-tab="offline">Downloads Offline</button>
           </div>
         </div>
 
@@ -499,7 +508,7 @@
 
       <!-- Atores / Diretores encontrados -->
       <div id="searchPeopleWrap" class="hidden" style="margin-bottom:20px;">
-        <h3 class="online-row-title" style="margin-bottom:10px;">🎭 Atores e Diretores</h3>
+        <h3 class="online-row-title" style="margin-bottom:10px;">Atores e Diretores</h3>
         <div id="searchPeopleList" class="people-strip"></div>
       </div>
 
@@ -513,7 +522,7 @@
       <!-- Resultados correspondentes no Acervo (Meus Links + Internet Archive) -->
       <div id="searchArchiveWrap" class="hidden" style="margin-top:26px;">
         <div class="online-row-head">
-          <h3 class="online-row-title">📚 Também no Internet Archive &amp; Meus Links</h3>
+          <h3 class="online-row-title">Também no Internet Archive &amp; Meus Links</h3>
         </div>
         <div id="searchArchiveGrid" class="poster-grid"></div>
       </div>
@@ -760,8 +769,8 @@
             <span>Limite etário</span>
             <select id="profileMaxRatingInput">
               <option value="L">Livre</option>
-              <option value="10" selected>Até 10 anos</option>
-              <option value="12">Até 12 anos</option>
+              <option value="10">Até 10 anos</option>
+              <option value="12" selected>Até 12 anos</option>
             </select>
           </label>
         </div>
@@ -772,7 +781,7 @@
         </label>
 
         <div id="masterPinSetupBox" class="info-banner hidden">
-          <strong>🔒 Proteja seu perfil Master</strong>
+          <strong>Proteja seu perfil Master</strong>
           <p class="muted small" style="margin:4px 0 8px;">Ao criar o segundo perfil, é obrigatório definir um PIN (4–6 dígitos) para impedir que outros perfis acessem sua conta Master.</p>
           <input id="newMasterPinInput" type="password" inputmode="numeric" maxlength="6" placeholder="Novo PIN do Master (4–6 dígitos)" />
         </div>
@@ -817,18 +826,18 @@
     <div class="modal-backdrop" data-close="adminModal"></div>
     <div class="modal-card modal-form glass-modal" style="max-width:860px;">
       <button class="modal-close" data-close="adminModal" aria-label="Fechar">✕</button>
-      <h2>🛡 Painel Administrador</h2>
+      <h2>Painel Administrador</h2>
       <div class="discover-subcats" style="margin-bottom:16px;">
-        <button type="button" class="chip active" data-admin-tab="accounts">👥 Contas</button>
-        <button type="button" class="chip" data-admin-tab="suggestions">💬 Sugestões</button>
-        <button type="button" class="chip" data-admin-tab="submissions">✅ Aprovações de Repos/Links</button>
+        <button type="button" class="chip active" data-admin-tab="accounts">Contas</button>
+        <button type="button" class="chip" data-admin-tab="suggestions">Sugestões</button>
+        <button type="button" class="chip" data-admin-tab="submissions">Aprovações de Repos/Links</button>
       </div>
 
       <div id="adminTabAccounts">
         <form id="adminCreateAccountForm" class="acervo-form-card" style="margin-bottom:14px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <h3 style="margin:0;">Criar Nova Conta</h3>
-            <button type="button" id="btnGenCreds" class="btn btn-glass btn-sm">🎲 Gerar aleatório</button>
+            <button type="button" id="btnGenCreds" class="btn btn-glass btn-sm">Gerar aleatório</button>
           </div>
           <div class="acervo-two-col">
             <label>
@@ -857,8 +866,8 @@
         </form>
         <div id="adminCreatedInviteBox" class="invite-created-box hidden">
           <div class="invite-created-head">
-            <strong>✅ Conta criada — pronto para enviar!</strong>
-            <button type="button" id="btnCopyCreatedInvite" class="btn btn-accent btn-sm">📋 Copiar convite</button>
+            <strong>Conta criada — pronto para enviar</strong>
+            <button type="button" id="btnCopyCreatedInvite" class="btn btn-accent btn-sm">Copiar convite</button>
           </div>
           <pre id="adminCreatedInviteText" class="invite-created-pre"></pre>
         </div>
@@ -930,7 +939,7 @@
     <div class="modal-backdrop" data-close="serverPopover"></div>
     <div class="modal-card modal-small glass-modal" style="max-width:340px; padding:18px;">
       <button class="modal-close" data-close="serverPopover" aria-label="Fechar">✕</button>
-      <h2 style="margin:0 0 12px; font-size:1.05rem;">⚙ Escolher Servidor</h2>
+      <h2 style="margin:0 0 12px; font-size:1.05rem;">Escolher Servidor</h2>
       <div id="playerServersBar" class="track-popover-list" style="max-height:60vh; padding:2px 0;"></div>
     </div>
   </div>
@@ -941,7 +950,7 @@
     <div class="modal-card modal-small glass-modal" style="max-width:380px; padding:18px;">
       <button class="modal-close" data-close="notifPopover" aria-label="Fechar">✕</button>
       <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 28px 12px 0;">
-        <h2 style="margin:0; font-size:1.05rem;">🔔 Notificações</h2>
+        <h2 style="margin:0; font-size:1.05rem;">Notificações</h2>
         <button type="button" id="btnMarkAllNotifRead" class="btn btn-glass btn-sm">Marcar lidas</button>
       </div>
       <div id="notifList" class="track-popover-list" style="max-height:58vh;"></div>
@@ -954,7 +963,7 @@
     <div class="modal-card modal-form glass-modal" style="max-width:760px;">
       <button class="modal-close" data-close="downloadAppsModal" aria-label="Fechar">✕</button>
       <div style="text-align:center; margin-bottom:18px;">
-        <h2 style="margin-bottom:6px;">📲 Baixar ou Acessar o Plasma</h2>
+        <h2 style="margin-bottom:6px;">Baixar ou Acessar o Plasma</h2>
         <p class="muted small" style="margin:0;">Escolha sua plataforma abaixo. Todas sincronizam automaticamente com a mesma conta.</p>
       </div>
 
@@ -1021,7 +1030,7 @@
       </span>
       <small>Início</small>
     </button>
-    <button type="button" class="mnav-btn" data-section="movies" data-match="movies,series">
+    <button type="button" class="mnav-btn" data-section="movies" data-match="movies,series,animations">
       <span class="mnav-icon">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="16" rx="2.5"></rect>
@@ -1069,7 +1078,7 @@
   <div id="playerHarvesterSlot" class="player-harvester-slot" aria-hidden="true"></div>
 
   <script src="./vendor/hls.light.min.js"></script>
-  <script src="./cloudAdapter.js?v=57"></script>
-  <script src="./app.js?v=57"></script>
+  <script src="./cloudAdapter.js?v=64"></script>
+  <script src="./app.js?v=64"></script>
 </body>
 </html>

@@ -165,6 +165,127 @@
     };
   }
 
+  // ---------- Cliente GraphQL AniList (gratuita, sem chave, CORS aberto) ----------
+  const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
+  const anilistCache = new Map();
+  const ANILIST_COUNTRY_LABELS = {
+    JP: 'Japão',
+    CN: 'China · Donghua',
+    KR: 'Coreia · Aeni',
+    TW: 'Taiwan',
+  };
+
+  function mapAniListItem(m) {
+    const title = m.title?.english || m.title?.romaji || m.title?.native || '';
+    const originalTitle = m.title?.romaji || m.title?.native || '';
+    const year = m.seasonYear ? String(m.seasonYear) : m.startDate?.year ? String(m.startDate.year) : '';
+    const isMovie = m.format === 'MOVIE';
+    const rawDesc = String(m.description || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]+>/g, '').trim();
+    const countryCode = String(m.countryOfOrigin || '').toUpperCase();
+    const nextEpNum = m.nextAiringEpisode?.episode ? Number(m.nextAiringEpisode.episode) - 1 : 0;
+    return {
+      source: 'anilist',
+      anilistId: Number(m.id),
+      tmdbId: 0,
+      type: isMovie ? 'movie' : 'tv',
+      title,
+      originalTitle,
+      year,
+      poster: m.coverImage?.extraLarge || m.coverImage?.large || '',
+      backdrop: m.bannerImage || m.coverImage?.extraLarge || '',
+      overview: rawDesc,
+      rating: m.averageScore ? Number((m.averageScore / 10).toFixed(1)) : 0,
+      country: ANILIST_COUNTRY_LABELS[countryCode] || countryCode,
+      countryCode,
+      format: m.format || '',
+      latestEpisode: nextEpNum > 0 ? nextEpNum : 0,
+    };
+  }
+
+  async function fetchAniListPage(filters = {}, page = 1, perPage = 24) {
+    const cleanVars = { page: Math.max(1, Number(page) || 1), perPage: Math.min(50, Number(perPage) || 24), ...filters };
+    const cacheKey = JSON.stringify(cleanVars);
+    const cached = anilistCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < 180000) return cached.data;
+
+    const query = `query (
+      $page: Int,
+      $perPage: Int,
+      $sort: [MediaSort],
+      $status: MediaStatus,
+      $format: MediaFormat,
+      $countryOfOrigin: CountryCode,
+      $seasonYear: Int,
+      $genre_in: [String],
+      $genre_not_in: [String],
+      $tag_in: [String],
+      $tag_not_in: [String],
+      $averageScore_greater: Int,
+      $popularity_greater: Int
+    ) {
+      Page(page: $page, perPage: $perPage) {
+        pageInfo { total currentPage lastPage hasNextPage }
+        media(
+          type: ANIME,
+          isAdult: false,
+          sort: $sort,
+          status: $status,
+          format: $format,
+          countryOfOrigin: $countryOfOrigin,
+          seasonYear: $seasonYear,
+          genre_in: $genre_in,
+          genre_not_in: $genre_not_in,
+          tag_in: $tag_in,
+          tag_not_in: $tag_not_in,
+          averageScore_greater: $averageScore_greater,
+          popularity_greater: $popularity_greater
+        ) {
+          id
+          format
+          status
+          countryOfOrigin
+          seasonYear
+          startDate { year }
+          averageScore
+          popularity
+          title { romaji english native }
+          description(asHtml: false)
+          coverImage { extraLarge large }
+          bannerImage
+          nextAiringEpisode { episode airingAt }
+        }
+      }
+    }`;
+
+    const res = await fetch(ANILIST_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query, variables: cleanVars }),
+    });
+    if (!res.ok) throw new Error(`AniList HTTP ${res.status}`);
+    const json = await res.json();
+    const pg = json?.data?.Page;
+    const rawList = Array.isArray(pg?.media) ? pg.media : [];
+    const results = rawList
+      .filter((m) => m && !isAdultText(`${m.title?.english || ''} ${m.title?.romaji || ''}`) && (m.coverImage?.extraLarge || m.coverImage?.large))
+      .map(mapAniListItem);
+
+    const out = {
+      results,
+      page: Number(pg?.pageInfo?.currentPage || page),
+      totalPages: Math.min(200, Number(pg?.pageInfo?.lastPage || 1)),
+      totalResults: Number(pg?.pageInfo?.total || results.length),
+    };
+    if (anilistCache.size > 40) anilistCache.clear();
+    anilistCache.set(cacheKey, { at: Date.now(), data: out });
+    return out;
+  }
+
+  async function fetchAniListMedia(filters = {}, page = 1, perPage = 20) {
+    const res = await fetchAniListPage(filters, page, perPage);
+    return res.results;
+  }
+
   function formatProfile(r) {
     return {
       id: Number(r.id),
@@ -174,7 +295,7 @@
       is_kids: Boolean(r.is_kids),
       is_master: Boolean(r.is_master),
       has_pin: Boolean(r.pin_hash),
-      max_rating: r.max_rating || (r.is_kids ? '10' : ''),
+      max_rating: r.is_kids ? (['L', '10', '12'].includes(String(r.max_rating)) ? String(r.max_rating) : '12') : '',
       prefs: r.prefs_json || {},
     };
   }
@@ -403,7 +524,7 @@
           color: String(body.color || '#8b5cf6').slice(0, 20),
           is_master: false,
           is_kids: Boolean(body.is_kids),
-          max_rating: body.is_kids ? String(body.max_rating || '10') : '',
+          max_rating: body.is_kids ? (['L', '10', '12'].includes(String(body.max_rating)) ? String(body.max_rating) : '12') : '',
           pin_hash: childPin ? await hashPin(childPin) : '',
         },
       });
@@ -436,7 +557,7 @@
         avatar: body.avatar !== undefined ? String(body.avatar).slice(0, 8) : target.avatar,
         color: body.color !== undefined ? String(body.color).slice(0, 20) : target.color,
         is_kids: target.is_master ? false : Boolean(body.is_kids ?? target.is_kids),
-        max_rating: target.is_master ? '' : body.is_kids ? String(body.max_rating || '10') : '',
+        max_rating: target.is_master ? '' : body.is_kids ? (['L', '10', '12'].includes(String(body.max_rating)) ? String(body.max_rating) : '12') : '',
       };
       if (body.pin && /^\d{4,6}$/.test(String(body.pin).trim())) {
         patch.pin_hash = await hashPin(body.pin);
@@ -899,29 +1020,127 @@
       const hist = await sbRest(`online_history?profile_id=eq.${profileId}&order=updated_at.desc&limit=1`).catch(() => []);
       if (!hist || !hist[0]) return { reason: '', results: [] };
       try {
+        const kids = await getActiveKidsPolicy();
         const d = await fetchTmdb(`${hist[0].media_type}/${hist[0].tmdb_id}/recommendations?page=1`);
         return {
           reason: `Porque você assistiu "${hist[0].title}"`,
-          results: (d.results || []).filter((r) => r.poster_path || r.backdrop_path).slice(0, 18).map((r) => mapTmdbItem(r, hist[0].media_type)),
+          results: (d.results || [])
+            .filter((r) => (r.poster_path || r.backdrop_path) && passesKidsItemFilter(r, hist[0].media_type, kids))
+            .slice(0, 18)
+            .map((r) => mapTmdbItem(r, hist[0].media_type)),
         };
       } catch {
         return { reason: '', results: [] };
       }
     }
 
+    // Helper unificado de restrição Infantil (Home + Discover + AniList)
+    async function getActiveKidsPolicy() {
+      if (!profileId) return { isKids: false, maxRating: '' };
+      try {
+        const pr = await sbRest(`profiles?id=eq.${profileId}&select=is_kids,max_rating`);
+        const prof = pr?.[0];
+        if (!prof || !prof.is_kids) return { isKids: false, maxRating: '' };
+        const allowed = ['L', '10', '12'];
+        const mr = String(prof.max_rating || '12');
+        return { isKids: true, maxRating: allowed.includes(mr) ? mr : '12' };
+      } catch {
+        return { isKids: false, maxRating: '' };
+      }
+    }
+
+    function applyAniListKidsFilter(vars, kids) {
+      if (!kids?.isKids) return vars;
+      vars.genre_not_in = ['Horror', 'Psychological', 'Thriller', 'Ecchi', 'Drama'];
+      vars.tag_not_in = [
+        'Gore', 'Graphic Violence', 'Extreme Violence', 'Violence', 'Blood',
+        'Sexual Content', 'Nudity', 'Explicit Sex', 'Rape', 'Torture', 'Fanservice',
+        'Drugs', 'Suicide', 'Self-Harm', 'Murder', 'Seinen', 'Yaoi', 'Yuri',
+        'Shounen Ai', 'Shoujo Ai', 'Age Gap', 'Incest', 'BDSM',
+      ];
+      if (kids.maxRating === 'L' || kids.maxRating === '10') {
+        vars.genre_not_in.push('Mystery', 'Romance');
+      }
+      return vars;
+    }
+
+    // Filtro de segurança estrito (allowlist para TV/Animações em perfil Kids: evita novelas/dramas como Ambitions!)
+    function passesKidsItemFilter(r, mediaKind, kids) {
+      if (!kids?.isKids) return true;
+      const gids = Array.isArray(r.genre_ids) ? r.genre_ids : [];
+      const hardBan = [27, 53, 80, 10752, 10768, 10766, 10767, 10763, 10764];
+      if (gids.some((id) => hardBan.includes(id))) return false;
+      if (mediaKind === 'tv') {
+        // Exige que o TMDB classifique explicitamente como Família (10751) ou Infantil (10762), e veta Drama (18)
+        if (gids.includes(18)) return false;
+        if (!gids.includes(10751) && !gids.includes(10762)) return false;
+      } else {
+        if ((kids.maxRating === 'L' || kids.maxRating === '10') && gids.includes(10749)) return false;
+      }
+      return true;
+    }
+
+    function mergeWithoutGenres(p, csvIds) {
+      const set = new Set(String(p.get('without_genres') || '').split(',').map((s) => s.trim()).filter(Boolean));
+      String(csvIds || '').split(',').map((s) => s.trim()).filter(Boolean).forEach((id) => set.add(id));
+      if (set.size) p.set('without_genres', Array.from(set).join(','));
+    }
+
     if (pathname === '/api/online/row' && method === 'GET') {
       const kind = u.searchParams.get('kind') || 'trending';
       const page = Number(u.searchParams.get('page') || 1);
       const today = new Date().toISOString().slice(0, 10);
+      const daysAgo = (n) => new Date(Date.now() - n * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      const WESTERN_COUNTRIES = 'US|CA|GB|FR|BR|ES|DE|IT|AU|IE|MX|AR';
+      const kids = await getActiveKidsPolicy();
+      const kidsMovieSuffix = kids.isKids ? `&certification_country=BR&certification.lte=${kids.maxRating}&without_genres=27,53,80,10752${kids.maxRating !== '12' ? ',10749' : ''}` : '';
+      const kidsTvQuery = kids.isKids ? '&with_genres=10751|10762&without_genres=16,18,27,53,80,9648,10752,10768,10766,10767,10763,10764' : '&without_genres=16,10767,10763,10766,10764';
+      const kidsAnimQuery = kids.isKids ? '&with_genres=16,10751|10762&without_genres=18,27,53,80,9648,10752,10768,10766,10767,10763,10764' : '&with_genres=16';
+      const kidsTvBan = kids.isKids ? ',18,27,53,80,9648,10752,10768,10766,10767,10763,10764' : '';
+
+      // Fileiras alimentadas diretamente pela API pública GraphQL da AniList (sem chave, CORS aberto)
+      if (kind.startsWith('anilist_')) {
+        try {
+          const aniOpts =
+            kind === 'anilist_airing'
+              ? { status: 'RELEASING', sort: ['TRENDING_DESC', 'POPULARITY_DESC'] }
+              : kind === 'anilist_crowd'
+                ? { sort: ['POPULARITY_DESC'], averageScore_greater: 60 }
+                : kind === 'anilist_critics'
+                  ? { sort: ['SCORE_DESC'], popularity_greater: 15000 }
+                  : { sort: ['TRENDING_DESC'] };
+          applyAniListKidsFilter(aniOpts, kids);
+          const items = await fetchAniListMedia(aniOpts, page, 20);
+          if (items.length) return { results: items, hasKey: true, source: 'anilist' };
+        } catch {}
+        // Fallback automático para TMDB caso AniList fique indisponível
+      }
+
       const map = {
-        trending: [`trending/all/week?page=${page}`, 'movie'],
-        movies: [`discover/movie?sort_by=popularity.desc&primary_release_date.lte=${today}&vote_count.gte=40&page=${page}`, 'movie'],
-        series: [`discover/tv?sort_by=popularity.desc&first_air_date.lte=${today}&without_genres=10767,10763,10766&vote_count.gte=40&page=${page}`, 'tv'],
-        anime: [`discover/tv?with_genres=16&with_original_language=ja&first_air_date.lte=${today}&sort_by=popularity.desc&page=${page}`, 'tv'],
-        airing: [`discover/tv?with_genres=16&with_original_language=ja&air_date.lte=${today}&sort_by=popularity.desc&page=${page}`, 'tv'],
+        trending: kids.isKids
+          ? [`discover/movie?sort_by=popularity.desc&primary_release_date.lte=${today}&vote_count.gte=40${kidsMovieSuffix}&page=${page}`, 'movie']
+          : [`trending/all/week?page=${page}`, 'movie'],
+        movies: [`discover/movie?sort_by=popularity.desc&primary_release_date.lte=${today}&vote_count.gte=40${kidsMovieSuffix}&page=${page}`, 'movie'],
+        movies_recent: [`discover/movie?sort_by=primary_release_date.desc&primary_release_date.gte=${daysAgo(90)}&primary_release_date.lte=${today}&vote_count.gte=25${kidsMovieSuffix}&page=${page}`, 'movie'],
+        movies_crowd: [`discover/movie?sort_by=popularity.desc&primary_release_date.lte=${today}&vote_count.gte=1200&vote_average.gte=5.6&vote_average.lte=7.5${kidsMovieSuffix}&page=${page}`, 'movie'],
+        movies_critics: [`discover/movie?sort_by=vote_average.desc&primary_release_date.lte=${today}&vote_count.gte=500${kidsMovieSuffix}&page=${page}`, 'movie'],
+        series: [`discover/tv?sort_by=popularity.desc&first_air_date.lte=${today}${kidsTvQuery}&vote_count.gte=40&page=${page}`, 'tv'],
+        // Séries recentes: últimos 2 anos de estreia + episódio exibido nos últimos 14 dias (evita Kamen Rider 1971 e Running Man 2010!)
+        series_recent: [`discover/tv?sort_by=popularity.desc&first_air_date.gte=${daysAgo(730)}&air_date.gte=${daysAgo(14)}&air_date.lte=${today}${kidsTvQuery}&vote_count.gte=15&page=${page}`, 'tv'],
+        series_crowd: [`discover/tv?sort_by=popularity.desc&first_air_date.lte=${today}${kidsTvQuery}&vote_count.gte=${kids.isKids ? '80' : '500'}&vote_average.gte=5.8&vote_average.lte=7.7&page=${page}`, 'tv'],
+        series_critics: [`discover/tv?sort_by=vote_average.desc&first_air_date.lte=${today}${kidsTvQuery}&vote_count.gte=${kids.isKids ? '60' : '250'}&page=${page}`, 'tv'],
+        animations: [`discover/tv?${kidsAnimQuery.slice(1)}&with_origin_country=${WESTERN_COUNTRIES}&first_air_date.lte=${today}&sort_by=popularity.desc&vote_count.gte=30&page=${page}`, 'tv'],
+        animations_recent: [`discover/tv?${kidsAnimQuery.slice(1)}&with_origin_country=${WESTERN_COUNTRIES}&first_air_date.gte=${daysAgo(1095)}&air_date.gte=${daysAgo(45)}&air_date.lte=${today}&sort_by=popularity.desc&vote_count.gte=10&page=${page}`, 'tv'],
+        animations_crowd: [`discover/tv?${kidsAnimQuery.slice(1)}&with_origin_country=${WESTERN_COUNTRIES}&first_air_date.lte=${today}&sort_by=popularity.desc&vote_count.gte=${kids.isKids ? '80' : '200'}&vote_average.gte=5.8&vote_average.lte=7.6&page=${page}`, 'tv'],
+        animations_critics: [`discover/tv?${kidsAnimQuery.slice(1)}&with_origin_country=${WESTERN_COUNTRIES}&first_air_date.lte=${today}&sort_by=vote_average.desc&vote_count.gte=${kids.isKids ? '60' : '120'}&page=${page}`, 'tv'],
+        anilist_airing: [`discover/tv?with_genres=16&with_original_language=ja&first_air_date.gte=${daysAgo(730)}&air_date.gte=${daysAgo(30)}&air_date.lte=${today}${kidsTvBan ? `&without_genres=${kidsTvBan.slice(1)}` : ''}&sort_by=popularity.desc&page=${page}`, 'tv'],
+        anilist_crowd: [`discover/tv?with_genres=16&with_original_language=ja&first_air_date.lte=${today}${kidsTvBan ? `&without_genres=${kidsTvBan.slice(1)}` : ''}&sort_by=popularity.desc&vote_count.gte=200&page=${page}`, 'tv'],
+        anilist_critics: [`discover/tv?with_genres=16&with_original_language=ja&first_air_date.lte=${today}${kidsTvBan ? `&without_genres=${kidsTvBan.slice(1)}` : ''}&sort_by=vote_average.desc&vote_count.gte=180&page=${page}`, 'tv'],
+        anime: [`discover/tv?with_genres=16&with_original_language=ja&first_air_date.lte=${today}${kidsTvBan ? `&without_genres=${kidsTvBan.slice(1)}` : ''}&sort_by=popularity.desc&page=${page}`, 'tv'],
+        airing: [`discover/tv?with_genres=16&with_original_language=ja&first_air_date.gte=${daysAgo(730)}&air_date.lte=${today}${kidsTvBan ? `&without_genres=${kidsTvBan.slice(1)}` : ''}&sort_by=popularity.desc&page=${page}`, 'tv'],
         toprated: [`movie/top_rated?page=${page}`, 'movie'],
-        action: [`discover/movie?with_genres=28&primary_release_date.lte=${today}&vote_count.gte=40&sort_by=popularity.desc&page=${page}`, 'movie'],
-        scifi: [`discover/movie?with_genres=878&primary_release_date.lte=${today}&vote_count.gte=40&sort_by=popularity.desc&page=${page}`, 'movie'],
+        action: [`discover/movie?with_genres=28&primary_release_date.lte=${today}&vote_count.gte=40${kidsMovieSuffix}&sort_by=popularity.desc&page=${page}`, 'movie'],
+        scifi: [`discover/movie?with_genres=878&primary_release_date.lte=${today}&vote_count.gte=40${kidsMovieSuffix}&sort_by=popularity.desc&page=${page}`, 'movie'],
       };
       const [ep, fb] = map[kind] || map.trending;
       const d = await fetchTmdb(ep);
@@ -930,9 +1149,10 @@
           .filter((r) => {
             if (r.adult || r.media_type === 'person' || (!r.poster_path && !r.backdrop_path)) return false;
             if (isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`)) return false;
-            // Remove talk shows/noticiários diários e títulos futuros não lançados da página inicial
             const gids = Array.isArray(r.genre_ids) ? r.genre_ids : [];
-            if (gids.includes(10767) || gids.includes(10763)) return false;
+            if (gids.includes(10767) || gids.includes(10763) || gids.includes(10764)) return false;
+            const resolvedType = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : r.title ? 'movie' : fb;
+            if (!passesKidsItemFilter(r, resolvedType, kids)) return false;
             const rd = String(r.release_date || r.first_air_date || '');
             if (rd && rd > today) return false;
             return true;
@@ -951,24 +1171,89 @@
       const yearFilter = String(u.searchParams.get('year') || '').trim();
       let certFilter = String(u.searchParams.get('cert') || '').trim();
       const page = Math.max(1, Math.min(500, Number(u.searchParams.get('page') || 1)));
+      const WESTERN_COUNTRIES = 'US|CA|GB|FR|BR|ES|DE|IT|AU|IE|MX|AR';
 
-      // Modo Infantil rigoroso do perfil ativo
-      let activeProf = null;
-      if (profileId) {
-        const pr = await sbRest(`profiles?id=eq.${profileId}&select=is_kids,max_rating`).catch(() => []);
-        activeProf = pr[0] || null;
-      }
-      if (activeProf && activeProf.is_kids) {
-        const maxR = String(activeProf.max_rating || '10');
+      // Modo Infantil rigoroso do perfil ativo (aplicado em Filmes, Séries, Animações E Animes/AniList)
+      const kids = await getActiveKidsPolicy();
+      if (kids.isKids) {
         const allowed = ['L', '10', '12'];
-        if (!certFilter || !allowed.includes(certFilter) || allowed.indexOf(certFilter) > allowed.indexOf(maxR)) {
-          certFilter = allowed.includes(maxR) ? maxR : '10';
+        if (!certFilter || !allowed.includes(certFilter) || allowed.indexOf(certFilter) > allowed.indexOf(kids.maxRating)) {
+          certFilter = kids.maxRating;
+        }
+      }
+
+      // Feed "Animes" (Animações Orientais) alimentado pela AniList GraphQL
+      if (category === 'anime') {
+        try {
+          const aniSortMap = {
+            'popularity.desc': ['POPULARITY_DESC'],
+            'vote_average.desc': ['SCORE_DESC'],
+            'date.desc': ['START_DATE_DESC'],
+            'vote_count.desc': ['FAVOURITES_DESC'],
+          };
+          const vars = { sort: aniSortMap[sortReq] || ['TRENDING_DESC', 'POPULARITY_DESC'] };
+          if (yearFilter && /^\d{4}$/.test(yearFilter)) vars.seasonYear = Number(yearFilter);
+          if (langFilter === 'ja') vars.countryOfOrigin = 'JP';
+          else if (langFilter === 'zh') vars.countryOfOrigin = 'CN';
+          else if (langFilter === 'ko') vars.countryOfOrigin = 'KR';
+
+          if (sub === 'airing') { vars.status = 'RELEASING'; vars.sort = ['TRENDING_DESC', 'POPULARITY_DESC']; }
+          else if (sub === 'upcoming') { vars.status = 'NOT_YET_RELEASED'; vars.sort = ['POPULARITY_DESC']; }
+          else if (sub === 'crowd_favorites') { vars.sort = ['POPULARITY_DESC']; vars.averageScore_greater = 60; }
+          else if (sub === 'critics_love') { vars.sort = ['SCORE_DESC']; vars.popularity_greater = 15000; }
+          else if (sub === 'top_rated') { vars.sort = ['SCORE_DESC']; vars.popularity_greater = 5000; }
+          else if (sub === 'jp') { vars.countryOfOrigin = 'JP'; }
+          else if (sub === 'cn') { vars.countryOfOrigin = 'CN'; }
+          else if (sub === 'kr') { vars.countryOfOrigin = 'KR'; }
+          else if (sub === 'tw') { vars.countryOfOrigin = 'TW'; }
+          else if (sub === 'anime_movies') { vars.format = 'MOVIE'; }
+          else if (sub === 'shonen') { vars.tag_in = ['Shounen']; }
+          else if (sub === 'seinen') { vars.tag_in = ['Seinen']; }
+          else if (sub === 'shojo') { vars.tag_in = ['Shoujo']; }
+          else if (sub === 'isekai') { vars.tag_in = ['Isekai']; }
+          else if (sub === 'mecha') { vars.genre_in = ['Mecha']; }
+          else if (sub === 'slice_of_life') { vars.genre_in = ['Slice of Life']; }
+          else if (sub === 'psychological') { vars.genre_in = ['Psychological']; }
+          else if (sub === 'sports') { vars.genre_in = ['Sports']; }
+          else if (sub === 'action') { vars.genre_in = ['Action']; }
+          else if (sub === 'adventure') { vars.genre_in = ['Adventure']; }
+          else if (sub === 'comedy') { vars.genre_in = ['Comedy']; }
+          else if (sub === 'drama') { vars.genre_in = ['Drama']; }
+          else if (sub === 'fantasy') { vars.genre_in = ['Fantasy']; }
+          else if (sub === 'mystery') { vars.genre_in = ['Mystery']; }
+          else if (sub === 'romance') { vars.genre_in = ['Romance']; }
+          else if (sub === 'scifi') { vars.genre_in = ['Sci-Fi']; }
+          else if (sub === 'horror') { vars.genre_in = ['Horror']; }
+
+          applyAniListKidsFilter(vars, kids);
+          // Em perfil infantil, evita retornar terror/psicológico mesmo se clicar na subcategoria
+          if (kids.isKids && ['horror', 'psychological', 'seinen'].includes(sub)) {
+            return { results: [], hasKey: true, source: 'anilist', page: 1, totalPages: 1, totalResults: 0 };
+          }
+
+          const aniRes = await fetchAniListPage(vars, page, 24);
+          if (aniRes.results.length) {
+            return {
+              results: aniRes.results,
+              hasKey: true,
+              source: 'anilist',
+              page: aniRes.page,
+              totalPages: aniRes.totalPages,
+              totalResults: aniRes.totalResults,
+            };
+          }
+        } catch (err) {
+          console.warn('[Plasma AniList] Fallback para TMDB:', err?.message || err);
         }
       }
 
       const today = new Date().toISOString().slice(0, 10);
       const sixMonthsAgo = new Date(Date.now() - 180 * 24 * 3600 * 1000).toISOString().slice(0, 10);
-      const isMovie = category === 'movies' || (category === 'anime' && sub === 'anime_movies');
+      const twoYearsAgo = new Date(Date.now() - 730 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      const isMovie =
+        category === 'movies' ||
+        (category === 'animations' && sub === 'anim_movies') ||
+        (category === 'anime' && sub === 'anime_movies');
       const mediaEp = isMovie ? 'discover/movie' : 'discover/tv';
       const sortMap = {
         'popularity.desc': 'popularity.desc',
@@ -981,8 +1266,11 @@
       if (langFilter && /^[a-z]{2}$/.test(langFilter)) p.set('with_original_language', langFilter);
       if (yearFilter && /^\d{4}$/.test(yearFilter)) p.set(isMovie ? 'primary_release_year' : 'first_air_date_year', yearFilter);
       if (certFilter && isMovie) { p.set('certification_country', 'BR'); p.set('certification.lte', certFilter); }
-      else if (activeProf && activeProf.is_kids && !isMovie) p.set('without_genres', '27,53,80,10768');
-      if (sortBy === 'vote_average.desc') p.set('vote_count.gte', category === 'anime' ? '80' : '250');
+      if (kids.isKids) {
+        mergeWithoutGenres(p, '18,27,53,80,9648,10752,10768,10766,10767,10763,10764');
+        if (!isMovie && !p.has('with_genres')) p.set('with_genres', '10751|10762');
+      }
+      if (sortBy === 'vote_average.desc') p.set('vote_count.gte', category === 'anime' ? '80' : '200');
       if (sortBy.includes('date.desc')) { p.set(isMovie ? 'primary_release_date.lte' : 'first_air_date.lte', today); p.set('vote_count.gte', '15'); }
 
       let endpoint = `${mediaEp}?${p.toString()}`;
@@ -998,16 +1286,44 @@
           p.set('primary_release_date.gte', sixMonthsAgo);
           p.set('primary_release_date.lte', today);
           endpoint = `${mediaEp}?${p.toString()}`;
-        } else if (sub === 'top_rated') {
+        } else if (sub === 'crowd_favorites') {
+          p.set('primary_release_date.lte', today);
+          p.set('sort_by', 'popularity.desc');
+          p.set('vote_count.gte', '1200');
+          p.set('vote_average.gte', '5.6');
+          p.set('vote_average.lte', '7.5');
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'critics_love' || sub === 'top_rated') {
+          p.set('primary_release_date.lte', today);
           p.set('sort_by', 'vote_average.desc');
-          p.set('vote_count.gte', '400');
+          p.set('vote_count.gte', '450');
           endpoint = `${mediaEp}?${p.toString()}`;
         } else if (sub === 'classic') {
           p.set('primary_release_date.lte', '1999-12-31');
           p.set('vote_count.gte', '200');
           endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'live_action') {
+          p.set('without_genres', '16');
+          p.set('primary_release_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
         } else if (sub === 'br') {
-          p.set('with_original_language', 'pt');
+          p.set('with_origin_country', 'BR');
+          p.set('primary_release_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'us') {
+          p.set('with_origin_country', 'US');
+          p.set('primary_release_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'europe') {
+          p.set('with_origin_country', 'GB|FR|DE|IT|ES');
+          p.set('primary_release_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'asia') {
+          p.set('with_origin_country', 'JP|KR|CN|IN|TH|HK');
+          p.set('primary_release_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'latam') {
+          p.set('with_origin_country', 'BR|AR|MX|CL|CO');
           p.set('primary_release_date.lte', today);
           endpoint = `${mediaEp}?${p.toString()}`;
         } else {
@@ -1016,29 +1332,49 @@
           endpoint = `${mediaEp}?${p.toString()}`;
         }
       } else if (category === 'series') {
-        const TG = { action_adventure: '10759', animation: '16', comedy: '35', crime: '80', documentary: '99', drama: '18', family: '10751', kids: '10762', mystery: '9648', reality: '10764', scifi_fantasy: '10765', war_politics: '10768', western: '37' };
-        if (sub !== 'reality' && !p.has('without_genres')) p.set('without_genres', '10767,10763,10766');
+        const TG = { action_adventure: '10759', comedy: '35', crime: '80', documentary: '99', drama: '18', family: '10751', kids: '10762', mystery: '9648', reality: '10764', scifi_fantasy: '10765', war_politics: '10768', western: '37' };
+        // Mantém Séries focado em live-action e mescla sem perder filtros do Modo Infantil
+        if (sub !== 'reality') mergeWithoutGenres(p, '16,10767,10763,10766,10764');
+        if (kids.isKids) p.set('with_genres', '10751|10762');
         if (sub === 'upcoming') {
           p.set('first_air_date.gte', today);
           p.set('sort_by', 'popularity.desc');
           endpoint = `${mediaEp}?${p.toString()}`;
         } else if (sub === 'trending') {
-          endpoint = `trending/tv/week?page=${page}`;
+          endpoint = kids.isKids ? `${mediaEp}?${p.toString()}` : `trending/tv/week?page=${page}`;
         } else if (sub === 'on_the_air') {
+          p.set('first_air_date.gte', twoYearsAgo);
           p.set('air_date.gte', sixMonthsAgo);
           p.set('air_date.lte', today);
           endpoint = `${mediaEp}?${p.toString()}`;
-        } else if (sub === 'top_rated') {
+        } else if (sub === 'crowd_favorites') {
+          p.set('first_air_date.lte', today);
+          p.set('sort_by', 'popularity.desc');
+          p.set('vote_count.gte', '500');
+          p.set('vote_average.gte', '5.8');
+          p.set('vote_average.lte', '7.7');
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'critics_love' || sub === 'top_rated') {
+          p.set('first_air_date.lte', today);
           p.set('sort_by', 'vote_average.desc');
           p.set('vote_count.gte', '250');
           endpoint = `${mediaEp}?${p.toString()}`;
         } else if (sub === 'kdrama') {
-          p.set('with_original_language', 'ko');
+          p.set('with_origin_country', 'KR');
           p.set('without_genres', '16,10767,10763');
           p.set('first_air_date.lte', today);
           endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'jdrama') {
+          p.set('with_origin_country', 'JP');
+          p.set('without_genres', '16,10767,10763');
+          p.set('first_air_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
+        } else if (sub === 'uk') {
+          p.set('with_origin_country', 'GB');
+          p.set('first_air_date.lte', today);
+          endpoint = `${mediaEp}?${p.toString()}`;
         } else if (sub === 'br') {
-          p.set('with_original_language', 'pt');
+          p.set('with_origin_country', 'BR');
           p.set('first_air_date.lte', today);
           endpoint = `${mediaEp}?${p.toString()}`;
         } else {
@@ -1046,22 +1382,76 @@
           if (TG[sub]) p.set('with_genres', TG[sub]);
           endpoint = `${mediaEp}?${p.toString()}`;
         }
+      } else if (category === 'animations') {
+        // Animações Ocidentais (EUA, Canadá, França, Brasil, Europa, América Latina)
+        p.set('with_origin_country', WESTERN_COUNTRIES);
+        const WG = { action_adventure: '16,10759', comedy: '16,35', scifi_fantasy: '16,10765', family: '16,10751', kids: '16,10762', mystery: '16,9648', drama: '16,18' };
+        if (sub === 'anim_movies') {
+          p.set('with_genres', '16');
+          p.set('primary_release_date.lte', today);
+        } else if (sub === 'airing') {
+          p.set('with_genres', '16');
+          p.set('air_date.gte', sixMonthsAgo);
+          p.set('air_date.lte', today);
+        } else if (sub === 'crowd_favorites') {
+          p.set('with_genres', '16');
+          p.set('first_air_date.lte', today);
+          p.set('sort_by', 'popularity.desc');
+          p.set('vote_count.gte', '200');
+          p.set('vote_average.gte', '5.8');
+          p.set('vote_average.lte', '7.6');
+        } else if (sub === 'critics_love' || sub === 'top_rated') {
+          p.set('with_genres', '16');
+          p.set('first_air_date.lte', today);
+          p.set('sort_by', 'vote_average.desc');
+          p.set('vote_count.gte', '120');
+        } else if (sub === 'classic') {
+          p.set('with_genres', '16');
+          p.set('first_air_date.lte', '1999-12-31');
+          p.set('vote_count.gte', '40');
+        } else if (sub === 'br') {
+          p.set('with_origin_country', 'BR');
+          p.set('with_genres', '16');
+          p.set('first_air_date.lte', today);
+        } else if (sub === 'us') {
+          p.set('with_origin_country', 'US');
+          p.set('with_genres', '16');
+          p.set('first_air_date.lte', today);
+        } else if (sub === 'fr') {
+          p.set('with_origin_country', 'FR');
+          p.set('with_genres', '16');
+          p.set('first_air_date.lte', today);
+        } else if (sub === 'adult') {
+          p.set('with_genres', '16,35');
+          p.set('without_genres', '10762');
+          p.set('first_air_date.lte', today);
+        } else if (WG[sub]) {
+          p.set('with_genres', WG[sub]);
+          p.set('first_air_date.lte', today);
+        } else {
+          p.set('with_genres', '16');
+          p.set('first_air_date.lte', today);
+        }
+        endpoint = `${mediaEp}?${p.toString()}`;
       } else if (category === 'anime') {
-        p.set('with_original_language', 'ja');
-        const AG = { action: '16,10759', scifi_fantasy: '16,10765', comedy: '16,35', drama: '16,18', mystery: '16,9648', crime: '16,80', family: '16,10751', kids: '16,10762', war: '16,10768' };
-        if (sub === 'airing') { p.set('with_genres', '16'); p.set('air_date.gte', sixMonthsAgo); p.set('air_date.lte', today); }
-        else if (sub === 'top_rated') { p.set('with_genres', '16'); p.set('sort_by', 'vote_average.desc'); p.set('vote_count.gte', '120'); }
-        else if (sub === 'romance') { p.set('with_genres', '16,18'); p.set('with_keywords', '210024|9840'); }
-        else if (sub === 'dark') { p.set('with_genres', '16,9648'); }
-        else if (AG[sub]) p.set('with_genres', AG[sub]);
-        else p.set('with_genres', '16');
+        // Fallback TMDB caso AniList não responda
+        const origLang = sub === 'cn' ? 'zh' : sub === 'kr' ? 'ko' : 'ja';
+        p.set('with_original_language', origLang);
+        p.set('with_genres', '16');
+        if (sub === 'airing') { p.set('air_date.gte', sixMonthsAgo); p.set('air_date.lte', today); }
+        else if (sub === 'critics_love' || sub === 'top_rated') { p.set('sort_by', 'vote_average.desc'); p.set('vote_count.gte', '120'); }
         endpoint = `${mediaEp}?${p.toString()}`;
       }
 
       const d = await fetchTmdb(endpoint);
       return {
         results: (d.results || [])
-          .filter((r) => !r.adult && r.media_type !== 'person' && (r.poster_path || r.backdrop_path) && !isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`))
+          .filter((r) => {
+            if (r.adult || r.media_type === 'person' || (!r.poster_path && !r.backdrop_path)) return false;
+            if (isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`)) return false;
+            if (!passesKidsItemFilter(r, isMovie ? 'movie' : 'tv', kids)) return false;
+            return true;
+          })
           .map((r) => mapTmdbItem(r, isMovie ? 'movie' : 'tv')),
         hasKey: true,
         page: d.page || page,
@@ -1087,6 +1477,7 @@
       const effectiveYear = yearParam || (isPureYear ? cleanQ : '');
       if (!cleanQ && !effectiveYear) return { results: [], people: [], exactMode, hasKey: true, page: 1, totalPages: 1, totalResults: 0 };
 
+      const kids = await getActiveKidsPolicy();
       const needle = cleanQ.toLowerCase();
       let people = [];
       let rawItems = [];
@@ -1137,6 +1528,8 @@
       for (const r of rawItems) {
         if (!r || r.adult || (!r.poster_path && !r.backdrop_path)) continue;
         if (mediaFilter === 'anime' && !((r.genre_ids || []).includes(16) || r.original_language === 'ja')) continue;
+        const resolvedType = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : r.title ? 'movie' : 'tv';
+        if (!passesKidsItemFilter(r, resolvedType, kids)) continue;
         const it = mapTmdbItem(r);
         if (isAdultText(`${it.title} ${it.originalTitle} ${it.overview}`)) continue;
         if (effectiveYear && !String(it.year || '').startsWith(effectiveYear)) continue;
