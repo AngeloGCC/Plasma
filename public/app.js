@@ -1576,12 +1576,12 @@
 
   async function startLanguageSweep() {
     if (!state.player.open || !state.player.item?.tmdbId || !hasNativeHarvester()) return;
-    if (langScanActive()) return;
+    if (langScanActive() || state.player.audioSearch?.active || state.player.harvestActive) return;
     state.player.langMatrix = state.player.langMatrix || {};
     const order = [];
     for (const id of HARVEST_PRIORITY) if (EMBED_SERVERS.some((s) => s.id === id)) order.push(id);
     for (const s2 of EMBED_SERVERS) if (!order.includes(s2.id)) order.push(s2.id);
-    const todo = order.filter((id) => !state.player.langMatrix[id]);
+    const todo = order.filter((id) => !state.player.langMatrix[id] && !(EMBED_SERVERS.find((s3) => s3.id === id) || {}).direct);
     if (!todo.length) return;
     state.player.langScan = { active: true };
     console.log(`[Plasma Matrix] Escaneando idiomas/qualidade em ${todo.length} servidor(es)…`);
@@ -1596,7 +1596,11 @@
       }
     }
     if (state.player.langScan) state.player.langScan.active = false;
-    if (state.player.open) renderAudioPopover();
+    if (state.player.open) {
+      renderAudioPopover();
+      const jaSrvs = matrixLangsFor('ja');
+      if (jaSrvs.length) toast(`Mapa pronto — japonês verificado em ${jaSrvs.length} servidor(es)`, 'success');
+    }
   }
 
   const ANIME_LANG_SERVERS = {
@@ -1748,20 +1752,7 @@
       watchdogTimer: null,
       embedProbeTimers: [],
     };
-    // Mapear todos os servidores ANTES de pular às cegas (uma varredura silenciosa)
-    if (state.player.kind === 'native' && hasNativeHarvester()) {
-      const total = EMBED_SERVERS.length;
-      const covered = Object.keys(state.player.langMatrix || {}).length;
-      if (covered < Math.ceil(total * 0.6)) {
-        toast(`🔍 Mapeando idiomas em ${total} servidores (uma vez só)…`);
-        startLanguageSweep().then(() => {
-          if (!state.player.audioSearch?.active) return; // cancelada durante o mapeamento
-          renderAudioPopover();
-          advanceAudioLanguageSearch('após mapeamento');
-        });
-        return true;
-      }
-    }
+    // Caça imediata: cada salto já registra o que o servidor tem (matriz cresce sozinha)
     return advanceAudioLanguageSearch('sem esse idioma');
   }
 
