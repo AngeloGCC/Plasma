@@ -837,10 +837,10 @@
   const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'mapple', 'vidrock', 'viduki', 'vidnest', 'vidora', 'vidjoy', 'multiembed'];
 
   const AUDIO_LANG_ALIASES = {
-    'pt-br': ['pt-br', 'pt_br', 'ptbr', 'ptb', 'pob', 'br', 'brazil', 'brasil', 'portugues', 'portuguese', 'dub', 'pt'],
+    'pt-br': ['pt-br', 'pt_br', 'ptbr', 'ptb', 'pob', 'br', 'brazil', 'brasil', 'portugues', 'portuguese', 'dub', 'dublado', 'pt'],
     pt: ['pt', 'pt-br', 'pt_br', 'ptbr', 'ptb', 'por', 'br', 'portugues', 'portuguese', 'brazil', 'brasil'],
-    ja: ['ja', 'jpn', 'jp', 'japanese', 'japones', 'orig'],
-    en: ['en', 'eng', 'english', 'ingles'],
+    ja: ['ja', 'jpn', 'jp', 'japanese', 'japones', 'japonês', 'orig'],
+    en: ['en', 'en-us', 'en_us', 'enus', 'en-gb', 'en_gb', 'engb', 'eng', 'english', 'ingles', 'inglês', 'american', 'british'],
     ko: ['ko', 'kor', 'korean', 'coreano'],
     de: ['de', 'ger', 'deu', 'german', 'alemao'],
     'es-419': ['es-419', 'es-la', 'latino', 'latam', 'spanish', 'es'],
@@ -887,7 +887,14 @@
     const terms = [...(AUDIO_LANG_ALIASES[lc] || []), lc, lc.slice(0, 2)].filter(Boolean);
     return tracks.findIndex((t) => {
       const hay = `${t.name || ''} ${t.lang || ''} ${t.label || ''}`.toLowerCase();
-      return terms.some((term) => term && hay.includes(term));
+      return terms.some((term) => {
+        if (!term) return false;
+        if (term.length <= 3) {
+          const escTerm = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`(?:^|[^a-z0-9])${escTerm}(?:$|[^a-z0-9])`, 'i').test(hay);
+        }
+        return hay.includes(term);
+      });
     });
   }
 
@@ -945,7 +952,7 @@
     const aIdx = findMatchingHlsAudioTrack(hls, as.langCode);
     const sIdx = as.wantSubtitle ? findMatchingHlsSubtitleTrack(hls, as.langCode) : -1;
     console.log(
-      `[Plasma AudioSearch] checkAudioSearchFor (${reason}) srv=${state.player.serverId} audioTracks=${(hls.audioTracks || []).length} subTracks=${(hls.subtitleTracks || []).length} aIdx=${aIdx} sIdx=${sIdx}`
+      `[Plasma AudioSearch] checkAudioSearchFor (${reason}) srv=${state.player.serverId} audioTracks=${JSON.stringify((hls.audioTracks || []).map((t) => ({ name: t.name || '', lang: t.lang || '' })))} subTracks=${(hls.subtitleTracks || []).length} aIdx=${aIdx} sIdx=${sIdx}`
     );
 
     if (aIdx >= 0 && (!as.wantSubtitle || sIdx >= 0)) {
@@ -1039,7 +1046,10 @@
         navigatePlayerToEmbed(backEmbed);
       }
       if (!silent) {
-        toast(`Áudio em ${langLabel} não disponível em nenhum servidor. Voltando para ${backLabel}.`);
+        const hint = state.player.harvestMode
+          ? ` Se o servidor tiver troca interna de áudio, desative "Próprio".`
+          : '';
+        toast(`Áudio em ${langLabel} não identificado nos servidores. Voltando para ${backLabel}.${hint}`);
       }
       return false;
     }
@@ -2178,7 +2188,7 @@
       });
     }
     if (state.player.open && state.player.nativeAudioTracks.length <= 1) {
-      blocks.push('<div class="muted small" style="padding:6px 12px 2px; line-height:1.4;">Este servidor entregou apenas 1 faixa de áudio (original). Para tentar dublagem em português, troque de servidor em <strong>Servidores</strong>.</div>');
+      blocks.push('<div class="muted small" style="padding:6px 12px 2px; line-height:1.4;">Este stream entregou apenas 1 faixa de áudio (sem troca de idioma no manifesto). Para usar o seletor interno de áudio do servidor, desative o modo <strong>Próprio</strong>.</div>');
     }
     blocks.push('<div class="track-section-label">Preferência de idioma</div>');
 
