@@ -2062,6 +2062,40 @@
           }
         }
 
+        // RÓTULO VERDADEIRO: o menu diz o que realmente toca (preset ≠ realidade corrige)
+        try {
+          const auTracks = hls.audioTracks || [];
+          const wanted = String(state.player.activeAudioKey || '').startsWith('preset:')
+            ? state.player.activeAudioKey.split(':')[1] : '';
+          if (wanted && wanted !== 'auto') {
+            const realIdx = findMatchingHlsAudioTrack(hls, wanted);
+            const wantedShort = AUDIO_LANGUAGES.find((l) => l.code === wanted)?.short || wanted;
+            if (auTracks.length > 1 && realIdx >= 0) {
+              hls.audioTrack = realIdx;
+              state.player.activeAudioKey = `native:hls:${realIdx}`;
+              state.player.activeAudioLabel = auTracks[realIdx]?.name || wantedShort;
+            } else if (auTracks.length > 1) {
+              state.player.activeAudioLabel = `Original (sem ${wantedShort} neste stream)`;
+            } else {
+              const srv = state.player.serverId;
+              const isSub = ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'].includes(srv);
+              const isDub = ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'].includes(srv);
+              if (isSub && wanted === 'ja') {
+                state.player.activeAudioLabel = 'Japonês (Original SUB)';
+              } else if (isDub && wanted === 'en') {
+                state.player.activeAudioLabel = 'English (DUB)';
+              } else if (isDub) {
+                state.player.activeAudioLabel = 'English (DUB do servidor)';
+              } else if (isSub) {
+                state.player.activeAudioLabel = 'Japonês (Original SUB)';
+              } else {
+                state.player.activeAudioLabel = `Original (sem ${wantedShort} garantido aqui)`;
+              }
+            }
+            renderAudioPopover();
+          }
+        } catch {}
+
         attachProgressSaver(video);
         video.play().catch(() => {});
         if (state.player.activeSubVtt) {
