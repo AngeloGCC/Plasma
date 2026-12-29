@@ -1549,32 +1549,58 @@
       const season = Math.max(1, Number(u.searchParams.get('season') || 1));
       const episode = Math.max(1, Number(u.searchParams.get('episode') || 1));
       const LANG_NAMES = {
-        pob: { code: 'pt-BR', label: 'Portuguese (Brazil)' }, por: { code: 'pt', label: 'Portuguese' },
-        eng: { code: 'en', label: 'English' }, spa: { code: 'es', label: 'Spanish' },
-        spl: { code: 'es-419', label: 'Spanish (Latin America)' }, fre: { code: 'fr', label: 'French' },
-        fra: { code: 'fr', label: 'French' }, ger: { code: 'de', label: 'German' }, deu: { code: 'de', label: 'German' },
-        ita: { code: 'it', label: 'Italian' }, ara: { code: 'ar', label: 'Arabic' }, ind: { code: 'id', label: 'Indonesian' },
-        rus: { code: 'ru', label: 'Russian' }, tha: { code: 'th', label: 'Thai' }, jpn: { code: 'ja', label: 'Japanese' },
-        kor: { code: 'ko', label: 'Korean' }, hin: { code: 'hi', label: 'Hindi' }, chi: { code: 'zh', label: 'Chinese' },
-        zho: { code: 'zh', label: 'Chinese' }, dut: { code: 'nl', label: 'Dutch' }, pol: { code: 'pl', label: 'Polish' },
-        tur: { code: 'tr', label: 'Turkish' },
+        pob: { code: 'pt-BR', label: 'Português (Brasil)', rank: 1 },
+        'pt-br': { code: 'pt-BR', label: 'Português (Brasil)', rank: 1 },
+        pb: { code: 'pt-BR', label: 'Português (Brasil)', rank: 1 },
+        por: { code: 'pt', label: 'Português', rank: 2 },
+        pt: { code: 'pt', label: 'Português', rank: 2 },
+        eng: { code: 'en', label: 'English', rank: 3 },
+        en: { code: 'en', label: 'English', rank: 3 },
+        spa: { code: 'es', label: 'Spanish', rank: 4 },
+        spl: { code: 'es-419', label: 'Spanish (Latin America)', rank: 4 },
+        fre: { code: 'fr', label: 'French', rank: 5 },
+        fra: { code: 'fr', label: 'French', rank: 5 },
+        ger: { code: 'de', label: 'German', rank: 6 },
+        deu: { code: 'de', label: 'German', rank: 6 },
+        ita: { code: 'it', label: 'Italian', rank: 7 },
+        ara: { code: 'ar', label: 'Arabic', rank: 9 }, ind: { code: 'id', label: 'Indonesian', rank: 9 },
+        rus: { code: 'ru', label: 'Russian', rank: 9 }, tha: { code: 'th', label: 'Thai', rank: 9 },
+        jpn: { code: 'ja', label: 'Japanese', rank: 8 },
+        kor: { code: 'ko', label: 'Korean', rank: 9 }, hin: { code: 'hi', label: 'Hindi', rank: 9 },
+        chi: { code: 'zh', label: 'Chinese', rank: 9 }, zho: { code: 'zh', label: 'Chinese', rank: 9 },
+        dut: { code: 'nl', label: 'Dutch', rank: 9 }, pol: { code: 'pl', label: 'Polish', rank: 9 },
+        tur: { code: 'tr', label: 'Turkish', rank: 9 },
       };
       try {
         const ext = await fetchTmdb(`${type}/${tmdbId}/external_ids`);
         const imdbId = String(ext.imdb_id || '').trim();
         if (!imdbId) return { imdbId: '', subtitles: [] };
+        const fetchOs = async (url) => {
+          try {
+            const r = await fetch(url);
+            if (!r.ok) return [];
+            const j = await r.json();
+            return Array.isArray(j?.subtitles) ? j.subtitles : [];
+          } catch {
+            return [];
+          }
+        };
         const osUrl = type === 'movie'
           ? `https://opensubtitles-v3.strem.io/subtitles/movie/${encodeURIComponent(imdbId)}.json`
           : `https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(imdbId)}:${season}:${episode}.json`;
-        const raw = await (await fetch(osUrl)).json();
+        let rawSubs = await fetchOs(osUrl);
+        if (!rawSubs.length && type === 'tv' && season !== 1) {
+          rawSubs = await fetchOs(`https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(imdbId)}:1:${episode}.json`);
+        }
         const perLang = new Map();
         const subtitles = [];
-        for (const s of raw.subtitles || []) {
+        for (const s of rawSubs) {
           if (!s?.url) continue;
           const m = LANG_NAMES[String(s.lang || '').toLowerCase()];
           if (!m) continue;
+          const maxPer = m.rank <= 3 ? 5 : 2;
           const cnt = (perLang.get(m.label) || 0) + 1;
-          if (cnt > 2) continue;
+          if (cnt > maxPer) continue;
           perLang.set(m.label, cnt);
           subtitles.push({
             id: String(s.id || `${s.lang}-${cnt}`),
@@ -1582,10 +1608,11 @@
             baseLabel: m.label,
             label: cnt > 1 ? `${m.label} (${cnt})` : m.label,
             url: String(s.url),
+            _rank: m.rank,
           });
         }
-        subtitles.sort((a, b) => a.label.localeCompare(b.label));
-        return { imdbId, subtitles };
+        subtitles.sort((a, b) => (a._rank - b._rank) || a.label.localeCompare(b.label));
+        return { imdbId, subtitles: subtitles.map(({ _rank, ...rest }) => rest) };
       } catch {
         return { imdbId: '', subtitles: [] };
       }
