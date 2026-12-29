@@ -1297,6 +1297,9 @@
           toast('Reproduzindo no player próprio (sem anúncios do servidor)', 'success');
         }
       });
+      hls.on(window.Hls.Events.LEVEL_SWITCHED, () => {
+        if (state.player.hlsInstance === hls) renderCustomQualityMenu(hls, video);
+      });
       hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, () => {
         syncHlsTracksToState(hls);
         if (state.player.audioSearch?.active && state.player.hlsInstance === hls) {
@@ -1789,28 +1792,43 @@
     if (qList) {
       const levels = hls && Array.isArray(hls.levels) ? hls.levels : [];
       if (levels.length) {
-        const curLevel = hls.currentLevel;
-        const autoActive = curLevel === -1;
-        const btns = [`<button type="button" class="cpb-pop-opt ${autoActive ? 'active' : ''}" data-hls-level="-1">Auto</button>`];
+        const isAuto = Boolean(hls.autoLevelEnabled);
+        const manualLv = typeof hls.manualLevel === 'number' ? hls.manualLevel : -1;
+        const playingLv = typeof hls.currentLevel === 'number' && hls.currentLevel >= 0 ? hls.currentLevel : -1;
+        const playingLabel = playingLv >= 0 && levels[playingLv]?.height ? ` (${levels[playingLv].height}p)` : '';
+        const btns = [
+          `<button type="button" class="cpb-pop-opt ${isAuto ? 'active' : ''}" data-hls-level="-1">Auto${isAuto ? playingLabel : ''}</button>`,
+        ];
         levels
           .map((lv, idx) => ({ idx, height: Number(lv.height || 0), bitrate: Number(lv.bitrate || 0) }))
           .sort((a, b) => b.height - a.height || b.bitrate - a.bitrate)
           .forEach((lv) => {
             const label = lv.height ? `${lv.height}p` : `${Math.round(lv.bitrate / 1000)}k`;
-            btns.push(`<button type="button" class="cpb-pop-opt ${curLevel === lv.idx ? 'active' : ''}" data-hls-level="${lv.idx}">${label}</button>`);
+            const active = !isAuto && manualLv === lv.idx;
+            btns.push(`<button type="button" class="cpb-pop-opt ${active ? 'active' : ''}" data-hls-level="${lv.idx}">${label}</button>`);
           });
         qList.innerHTML = btns.join('');
         qList.querySelectorAll('[data-hls-level]').forEach((b) => {
           b.onclick = (e) => {
             e.stopPropagation();
             const lv = Number(b.dataset.hlsLevel);
+            // Troca imediata de qualidade no hls.js (evita ficar preso no buffer antigo)
             hls.currentLevel = lv;
+            hls.nextLevel = lv;
+            hls.loadLevel = lv;
+            console.log(`[Plasma HLS] Qualidade alterada para level=${lv} (auto=${hls.autoLevelEnabled})`);
+            if (lv >= 0 && video && Number.isFinite(video.currentTime) && video.currentTime > 0) {
+              try {
+                // Força o re-buffer na nova resolução sem reiniciar o vídeo
+                video.currentTime = video.currentTime;
+              } catch {}
+            }
             renderCustomQualityMenu(hls, video);
-            toast(lv === -1 ? 'Qualidade: Automática' : `Qualidade: ${b.textContent}`, 'success');
+            toast(lv === -1 ? 'Qualidade: Automática' : `Qualidade: ${b.textContent} (aplicando...)`, 'success');
           };
         });
       } else {
-        qList.innerHTML = '<span class="muted small">Automática</span>';
+        qList.innerHTML = '<span class="muted small">Automática (faixa única)</span>';
       }
     }
     if (sList && video) {
