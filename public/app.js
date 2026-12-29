@@ -1192,6 +1192,8 @@
         enableWorker: false,
         lowLatencyMode: false,
         backBufferLength: 60,
+        enableWebVTT: true,
+        renderTextTracksNatively: true,
       });
       state.player.hlsInstance = hls;
       video._hls = hls;
@@ -1907,6 +1909,9 @@
       e.stopPropagation();
       $('cpbSettingsPopover')?.classList.add('hidden');
       detectLiveTracks(false);
+      if (state.player.item?.tmdbId && !state.player.externalSubtitles.length && !state.player.loadingExtSubs) {
+        loadExternalSubtitlesForCurrentItem();
+      }
       openModal('captionsPopover');
     };
     $('cpbAudioBtn').onclick = (e) => {
@@ -2332,9 +2337,16 @@
             <span class="track-opt-label">${esc(s.label)}</span>
           </button>`);
       });
+    } else if (state.player.item?.tmdbId) {
+      blocks.push('<div class="muted small" style="padding:8px 12px 4px; line-height:1.4;">Nenhuma legenda carregada ainda.</div>');
+      blocks.push('<button type="button" class="track-option" data-sub-reload="1"><span class="track-check">↻</span><span class="track-opt-label">Buscar legendas novamente</span></button>');
     }
 
     list.innerHTML = blocks.join('');
+
+    list.querySelector('[data-sub-reload]')?.addEventListener('click', () => {
+      loadExternalSubtitlesForCurrentItem();
+    });
 
     list.querySelector('[data-sub-off]').onclick = async () => {
       state.player.activeSubKey = 'off';
