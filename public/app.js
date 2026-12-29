@@ -1823,7 +1823,8 @@
         if (snap?.streams?.length) {
           state.player.harvestCount = snap.count;
           renderHarvestChipUI();
-          playHarvestedM3u8(snap.streams[0], cleanUrl);
+          const ordered = snap.streams.slice().sort((x, y) => (Number(/\.m3u8/i.test(y.url || '')) - Number(/\.m3u8/i.test(x.url || ''))));
+          playHarvestedM3u8(ordered[0], cleanUrl);
           return;
         }
       } catch {}
