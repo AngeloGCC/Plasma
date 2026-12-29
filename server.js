@@ -277,6 +277,71 @@ if (db.prepare("SELECT COUNT(*) AS c FROM accounts WHERE role = 'admin'").get().
   db.prepare('UPDATE custom_items SET owner_account_id = ? WHERE owner_account_id = 0').run(info.lastInsertRowid);
 }
 
+// ----- Sessão Supabase (modo nuvem): valida o JWT do login via JWKS público -----
+const SUPABASE_URL = 'https://uenapmeypsdyjwuiumbf.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_SNoeppfGHdNIJubeSR6Gbw_5ddcWhbQ';
+let sbJwksCache = { keys: null, ts: 0 };
+const sbAuthCache = new Map(); // token -> { account, ts }
+
+function b64urlToJson(part) {
+  const pad = part.length % 4 === 0 ? '' : '='.repeat(4 - (part.length % 4));
+  return JSON.parse(Buffer.from(part.replace(/-/g, '+').replace(/_/g, '/') + pad, 'base64').toString('utf8'));
+}
+
+async function getSupabaseJwks() {
+  if (sbJwksCache.keys && Date.now() - sbJwksCache.ts < 3600000) return sbJwksCache.keys;
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`, {
+    headers: { apikey: SUPABASE_ANON_KEY },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!r.ok) throw new Error(`jwks HTTP ${r.status}`);
+  const j = await r.json();
+  sbJwksCache = { keys: j.keys || [], ts: Date.now() };
+  return sbJwksCache.keys;
+}
+
+function verifySupabaseJwt(token, keys) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) throw new Error('formato');
+  const header = b64urlToJson(parts[0]);
+  const payload = b64urlToJson(parts[1]);
+  if (payload.exp && payload.exp * 1000 < Date.now() - 30000) throw new Error('jwt expirado');
+  const jwk = keys.find((k) => k.kid === header.kid) || keys[0];
+  if (!jwk) throw new Error('sem chave JWKS');
+  const keyObj = crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  const data = Buffer.from(parts[0] + '.' + parts[1]);
+  const sig = Buffer.from(parts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  let ok = false;
+  if (header.alg === 'RS256') {
+    ok = crypto.verify('RSA-SHA256', data, keyObj, sig);
+  } else if (header.alg === 'ES256') {
+    let der;
+    if (sig.length === 64) {
+      const r = sig.slice(0, 32);
+      const s2 = sig.slice(32);
+      const pr = r[0] & 0x80 ? Buffer.from([0]) : Buffer.alloc(0);
+      const ps = s2[0] & 0x80 ? Buffer.from([0]) : Buffer.alloc(0);
+      const body = Buffer.concat([Buffer.from([0x02, pr.length + r.length]), pr, r, Buffer.from([0x02, ps.length + s2.length]), ps, s2]);
+      der = Buffer.concat([Buffer.from([0x30, body.length]), body]);
+    } else {
+      der = sig;
+    }
+    ok = crypto.verify('sha256', data, keyObj, der);
+  } else if (header.alg === 'HS256') {
+    const secret = process.env.SUPABASE_JWT_SECRET || '';
+    if (!secret) throw new Error('HS256 sem SUPABASE_JWT_SECRET');
+    ok = crypto.createHmac('sha256', secret).update(data).digest('base64url') === parts[2];
+  } else {
+    throw new Error(`alg ${header.alg} não suportado`);
+  }
+  if (!ok) throw new Error('assinatura inválida');
+  return payload;
+}
+
+// Aquece o JWKS no boot e renova a cada 55min (getAuthAccount é síncrono e usa o cache)
+getSupabaseJwks().catch((e) => console.warn('[Plasma Auth] JWKS inicial falhou:', e.message));
+setInterval(() => getSupabaseJwks().catch(() => {}), 55 * 60000).unref();
+
 function getAuthAccount(req) {
   const authHeader = String(req.headers.authorization || '');
   const token = authHeader.startsWith('Bearer ')
@@ -290,7 +355,37 @@ function getAuthAccount(req) {
        WHERE s.token = ? AND a.active = 1`
     )
     .get(token);
-  return row || null;
+  if (row) return row;
+
+  // Modo nuvem: JWT do Supabase (login pela nuvem) — sessões locais não o conhecem
+  if (token.split('.').length === 3) {
+    const cached = sbAuthCache.get(token);
+    if (cached && Date.now() - cached.ts < 300000) return cached.account;
+    try {
+      const keys = sbJwksCache.keys;
+      if (!keys) {
+        getSupabaseJwks().catch(() => {});
+        return null;
+      }
+      const payload = verifySupabaseJwt(token, keys);
+      const email = String(payload.email || '').toLowerCase();
+      const username = email.replace(/@plasma\.local$/, '');
+      const acc = db
+        .prepare('SELECT id, username, display_name, role, active FROM accounts WHERE active = 1 AND (lower(username) = lower(?) OR lower(display_name) = lower(?))')
+        .get(username, username);
+      if (!acc) {
+        console.warn(`[Plasma Auth] JWT Supabase válido mas sem conta local para "${email}"`);
+        return null;
+      }
+      sbAuthCache.set(token, { account: acc, ts: Date.now() });
+      if (sbAuthCache.size > 200) sbAuthCache.clear();
+      return acc;
+    } catch (e) {
+      console.warn(`[Plasma Auth] JWT Supabase rejeitado: ${e.message}`);
+      return null;
+    }
+  }
+  return null;
 }
 
 function checkWaitlistReleasesForAccount(accountId) {
