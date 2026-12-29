@@ -152,6 +152,9 @@
 
   function mapTmdbItem(r, fallbackType = 'movie') {
     const type = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : r.title ? 'movie' : fallbackType;
+    const genreIds = Array.isArray(r.genre_ids) ? r.genre_ids.map(Number) : [];
+    const origLang = String(r.original_language || '').toLowerCase();
+    const isAnime = genreIds.includes(16) && ['ja', 'zh', 'ko'].includes(origLang);
     return {
       tmdbId: Number(r.id),
       type,
@@ -162,6 +165,9 @@
       backdrop: r.backdrop_path ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}` : '',
       overview: r.overview || '',
       rating: Number(r.vote_average || 0),
+      originalLanguage: origLang,
+      genreIds,
+      isAnime,
     };
   }
 

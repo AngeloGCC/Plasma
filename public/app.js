@@ -3090,6 +3090,54 @@
     });
   }
 
+  const tmdbToAniListCache = new Map();
+  async function resolveTmdbAnimeToAniList(item) {
+    if (!item || Number(item.anilistId) > 0) return item;
+    const cacheKey = `${item.type || 'tv'}:${item.tmdbId || item.title}`;
+    if (tmdbToAniListCache.has(cacheKey)) {
+      const hit = tmdbToAniListCache.get(cacheKey);
+      if (hit) item.anilistId = hit;
+      return item;
+    }
+    const candidates = [item.originalTitle, item.title].map((s) => String(s || '').trim()).filter(Boolean);
+    const wantedYear = Number(String(item.year || '').slice(0, 4)) || 0;
+    for (const q of candidates) {
+      try {
+        const res = await fetch('https://graphql.anilist.co', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            query: `query ($search: String) {
+              Page(page: 1, perPage: 5) {
+                media(search: $search, type: ANIME, isAdult: false) {
+                  id format seasonYear startDate { year } title { romaji english native }
+                }
+              }
+            }`,
+            variables: { search: q },
+          }),
+        });
+        if (!res.ok) continue;
+        const json = await res.json();
+        const list = json?.data?.Page?.media || [];
+        if (!list.length) continue;
+        const wantedMovie = item.type === 'movie';
+        const match =
+          list.find((m) => (m.format === 'MOVIE') === wantedMovie && wantedYear && (m.seasonYear === wantedYear || m.startDate?.year === wantedYear)) ||
+          list.find((m) => (m.format === 'MOVIE') === wantedMovie) ||
+          list[0];
+        if (match?.id) {
+          item.anilistId = Number(match.id);
+          tmdbToAniListCache.set(cacheKey, item.anilistId);
+          console.log(`[Plasma AniList] Resolvido "${item.title}" -> anilistId=${item.anilistId}`);
+          return item;
+        }
+      } catch {}
+    }
+    tmdbToAniListCache.set(cacheKey, 0);
+    return item;
+  }
+
   // Resolve tmdbId sob demanda quando o usuário clica num card vindo da AniList
   async function resolveAniListItemToTmdb(item) {
     if (!item || item.tmdbId || item.source !== 'anilist') return item;
@@ -3139,6 +3187,19 @@
       if (!item.tmdbId) {
         return toast(`Não foi possível encontrar "${item.title}" no TMDB para reprodução.`);
       }
+    }
+
+    // Se o anime veio do TMDB (Histórico/Home/Busca/Lista) sem anilistId, resolve sob demanda
+    // para liberar MegaPlay Anime (SUB/DUB) e Vidnest Anime (SUB/DUB) no topo de Servidores!
+    const looksLikeAnime =
+      Number(item.anilistId) > 0 ||
+      item.isAnime ||
+      item.source === 'anilist' ||
+      state.section === 'anime' ||
+      ['ja', 'ko', 'zh'].includes(String(item.originalLanguage || '').toLowerCase()) ||
+      /[\u3040-\u30ff\u4e00-\u9faf]/.test(`${item.title || ''} ${item.originalTitle || ''}`);
+    if (looksLikeAnime && !Number(item.anilistId)) {
+      await resolveTmdbAnimeToAniList(item);
     }
 
     closeAllTrackPopovers();
