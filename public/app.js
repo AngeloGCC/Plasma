@@ -1419,14 +1419,13 @@
     try {
       const it = state.player.item;
       if (!it) return;
+      const isAnime = Number(it.anilistId) > 0 || Boolean(it.isAnime) || it.source === 'anilist';
       const code = getTitleAudioPref(it);
-      if (!code || code === 'auto') return;
-      const map = {
-        ja: ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'],
-        en: ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'],
-      };
-      const hosts = map[code];
-      if (!hosts) return; // pt-BR etc.: a caça existente cobre
+      let hosts = null;
+      if (code === 'ja') hosts = ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'];
+      else if (code === 'en') hosts = ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'];
+      else if (isAnime && (!code || code === 'auto')) hosts = ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub']; // áudio ORIGINAL
+      else return; // pt-BR etc.: a caça existente cobre
       const avail = getServersForItem(it).map((s) => s.id || s);
       const target = hosts.find((id) => avail.includes(id));
       if (target && target !== state.player.serverId) {
@@ -2053,7 +2052,7 @@
         if (!isAudioRestore && !state.player.audioSearch?.active && state.player.item?.tmdbId) {
           const titleKey = `${state.player.item.tmdbId}:${state.player.item.type}:${state.player.season}:${state.player.episode}`;
           const savedCode = getTitleAudioPref(state.player.item);
-          if (savedCode && state.player.autoAudioTriedForKey !== titleKey) {
+          if (savedCode && savedCode !== 'auto' && state.player.autoAudioTriedForKey !== titleKey) {
             state.player.autoAudioTriedForKey = titleKey;
             const savedLang = AUDIO_LANGUAGES.find((l) => l.code === savedCode) || { code: savedCode, label: savedCode };
             const matchIdx = findMatchingHlsAudioTrack(hls, savedCode);
