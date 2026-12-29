@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld('plasmaBridge', {
     return () => ipcRenderer.removeListener('plasma:adblock-event', handler);
   },
   getCapturedStreams: () => ipcRenderer.invoke('player:get-captured-streams'),
+  triggerAutoPlay: (wcId, force) => ipcRenderer.invoke('player:auto-play', wcId, force),
   clearCapturedStreams: () => ipcRenderer.invoke('player:clear-captured-streams'),
   onStreamCaptured: (callback) => {
     if (typeof callback !== 'function') return () => {};

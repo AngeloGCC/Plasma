@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=72" />
+  <link rel="stylesheet" href="./styles.css?v=87" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -244,6 +244,7 @@
             <div class="player-secondary-actions">
               <button id="btnPlayerAudio" class="btn btn-glass btn-sm" title="Idioma do Áudio / Dublagem">♫ Áudio</button>
               <button id="btnPlayerCaptions" class="btn btn-glass btn-sm" title="Legendas (CC)">CC Legendas</button>
+              <button id="btnPlayerTorrents" class="btn btn-glass btn-sm" title="Baixar / Fontes Torrent (Stremio)">🧲 Torrent</button>
               <div class="player-quick-seek">
                 <button id="btnSeekBack10" class="btn btn-glass btn-sm" title="Voltar 10s (←)">-10s</button>
                 <button id="btnSeekFwd10" class="btn btn-glass btn-sm" title="Avançar 10s (→)">+10s</button>
@@ -506,6 +507,9 @@
       <!-- Perfil / Filmografia quando clicar em um Ator ou Diretor -->
       <div id="personBanner" class="person-banner glass-panel hidden"></div>
 
+      <!-- Aviso de correção / fallback rápido da busca -->
+      <div id="searchCorrectionNotice" class="search-correction-notice glass-panel hidden"></div>
+
       <!-- Atores / Diretores encontrados -->
       <div id="searchPeopleWrap" class="hidden" style="margin-bottom:20px;">
         <h3 class="online-row-title" style="margin-bottom:10px;">Atores e Diretores</h3>
@@ -612,6 +616,18 @@
                 <button type="button" id="btnSaveTmdb" class="btn btn-accent btn-sm">Salvar TMDB</button>
               </div>
             </div>
+
+            <div class="settings-block">
+              <h3>Legendas por nome (SubDL) — títulos raros</h3>
+              <p class="muted small">
+                Opcional. Crie conta grátis em <strong>subdl.com</strong>, copie a chave API e cole aqui.
+                Ativa busca de legendas pelo nome do título quando OpenSubtitles/Wyzie não têm.
+              </p>
+              <div class="inline-action" style="margin-top:10px;">
+                <input id="subdlKeyInput" type="text" placeholder="Cole a chave API da SubDL" />
+                <button type="button" id="btnSaveSubdl" class="btn btn-accent btn-sm">Salvar SubDL</button>
+              </div>
+            </div>
           </div>
 
           <div class="settings-pane hidden" data-settings-pane="profiles">
@@ -619,6 +635,10 @@
               <h3>Perfis da Conta (Master)</h3>
               <div id="settingsProfilesInfo" class="muted small" style="margin-bottom:10px;"></div>
               <div id="settingsProfilesList" class="repos-list"></div>
+              <label class="inline-action" style="margin-top:12px; gap:8px; display:flex; align-items:center; cursor:pointer;">
+                <input type="checkbox" id="profileSwitchPinToggle" style="width:16px; height:16px;" />
+                <span class="small">Exigir PIN ao trocar de perfil (padrão: livre — PIN só para administrar)</span>
+              </label>
               <div class="settings-actions">
                 <button type="button" id="btnSettingsAddProfile" class="btn btn-accent btn-sm">+ Criar novo perfil</button>
               </div>
@@ -911,7 +931,26 @@
     </div>
   </div>
 
-  <!-- Modal: Idioma do Áudio / Dublagem (filho direto do body — funciona no PC, Android e iPhone!) -->
+  <div id="torrentsPopover" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" data-close="torrentsPopover"></div>
+    <div class="modal-card modal-small glass-modal" style="max-width:520px; padding:16px;">
+      <button class="modal-close" data-close="torrentsPopover" aria-label="Fechar">✕</button>
+      <div class="track-popover-head" style="padding:0 42px 10px 0; border-bottom:1px solid var(--border);">
+        <div class="track-popover-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span>Baixar / Fontes Torrent</span>
+        </div>
+        <span id="torrentsCurrent" class="track-popover-current" style="margin-left:auto;"></span>
+      </div>
+      <select id="torrentLangSel" class="track-option" style="width:100%; margin:10px 0 8px; background:#14141f; color:inherit;"></select>
+      <div id="torrentsList" class="track-popover-list" style="max-height:52vh; margin-top:4px;"></div>
+    </div>
+  </div>
+
   <div id="audioPopover" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" data-close="audioPopover"></div>
     <div class="modal-card modal-small glass-modal" style="max-width:360px; padding:16px;">
@@ -1078,7 +1117,7 @@
   <div id="playerHarvesterSlot" class="player-harvester-slot" aria-hidden="true"></div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script src="./cloudAdapter.js?v=72"></script>
-  <script src="./app.js?v=72"></script>
+  <script src="./cloudAdapter.js?v=87"></script>
+  <script src="./app.js?v=87"></script>
 </body>
 </html>

@@ -80,6 +80,24 @@
       animeUrl: (anilistId, ep = 1) => `https://vidnest.fun/anime/${anilistId}/${ep}/dub`,
     },
     {
+      id: 'kuhi_sub',
+      label: 'Direto (Japonês) · Kuhi',
+      origin: 'http://127.0.0.1:8000/',
+      animeOnly: true,
+      direct: true,
+      kuhiType: 'sub',
+      animeUrl: (anilistId, ep = 1) => `kuhi://${anilistId}/${ep}/sub`,
+    },
+    {
+      id: 'kuhi_dub',
+      label: 'Direto (Dublado) · Kuhi',
+      origin: 'http://127.0.0.1:8000/',
+      animeOnly: true,
+      direct: true,
+      kuhiType: 'dub',
+      animeUrl: (anilistId, ep = 1) => `kuhi://${anilistId}/${ep}/dub`,
+    },
+    {
       id: 'vidsrc',
       label: 'Vidsrc',
       origin: 'https://vidsrc.sh/',
@@ -450,6 +468,8 @@
       harvestWinnerId: '',
       harvestTried: new Set(),
       audioSearch: null,
+      langMatrix: {},
+      langScan: null,
       autoAudioTriedForKey: '',
       hlsInstance: null,
     },
@@ -667,12 +687,40 @@
     }
   }
 
+  // Diagnóstico do <video>: erros de decodificação (ex.: HEVC) e travamento em 0 — antes silenciosos
+  function attachVideoDiagnostics(video, onFatal, label = 'vídeo') {
+    video.addEventListener('error', () => {
+      const e = video.error;
+      const msg = e ? `código ${e.code}${e.message ? ` — ${e.message}` : ''}` : 'desconhecido';
+      console.warn(`[Plasma Player] ${label} error:`, msg, String(video.currentSrc || '').slice(0, 120));
+      if (state.player.open) onFatal(msg);
+    });
+    let stallLast = -1;
+    let stallCount = 0;
+    const stallTimer = setInterval(() => {
+      try {
+        if (!state.player.open || state.player.kind !== 'native' || state.player.nativeVideoEl !== video) { clearInterval(stallTimer); return; }
+        if (video.paused || video.readyState < 2 || !video.duration) { stallLast = video.currentTime; stallCount = 0; return; }
+        if (Math.abs(video.currentTime - stallLast) < 0.05) {
+          stallCount += 1;
+          if (stallCount === 2) toast(`${label.charAt(0).toUpperCase() + label.slice(1)} travado — tentando outro servidor…`, 'error');
+          if (stallCount >= 3) { clearInterval(stallTimer); onFatal('vídeo travado'); }
+        } else {
+          stallCount = 0;
+        }
+        stallLast = video.currentTime;
+      } catch {}
+    }, 4000);
+    state.player.stallTimer = stallTimer;
+  }
+
   function clearPlayerTimers() {
     state.player.autoPlayTimers.forEach((t) => clearTimeout(t));
     state.player.autoPlayTimers = [];
     state.player.healthTimers.forEach((t) => clearTimeout(t));
     state.player.healthTimers = [];
     clearTimeout(state.player.trackDetectTimer);
+    if (state.player.stallTimer) { clearInterval(state.player.stallTimer); state.player.stallTimer = null; }
   }
 
   // ---------- Modo Colheita: player próprio (<video> + hls.js) sem iframe visível ----------
@@ -862,7 +910,7 @@
     return `/api/relay?${params.toString()}`;
   }
 
-  const HARVEST_TIMEOUT_MS = 12000;
+  const HARVEST_TIMEOUT_MS = 15000;
   const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'mapple', 'vidrock', 'viduki', 'vidnest', 'vidora', 'vidjoy', 'multiembed'];
 
   const AUDIO_LANG_ALIASES = {
@@ -927,6 +975,175 @@
     });
   }
 
+  // Guarda a seleção de áudio do usuário p/ reaplicar após trocas de nível do hls.js
+  // (LEVEL_SWITCHED/currentLevel pode resetar a faixa de áudio para o default do grupo — "volta pro inglês")
+  function rememberPreferredAudioTrack(hls, idx) {
+    try {
+      const t = (hls.audioTracks || [])[idx];
+      if (!t) return;
+      state.player.activeAudioTrackSel = { id: t.id || '', name: t.name || '', lang: t.lang || '' };
+    } catch {}
+  }
+
+  function reapplyPreferredAudioTrack(hls) {
+    try {
+      const sel = state.player.activeAudioTrackSel;
+      const tracks = hls?.audioTracks || [];
+      if (!sel || tracks.length <= 1) return;
+      if (tracks[hls.audioTrack] && (tracks[hls.audioTrack].id === sel.id)) return; // já correta
+      let idx = tracks.findIndex((t) => t.id && sel.id && t.id === sel.id);
+      if (idx < 0) idx = tracks.findIndex((t) => (t.name || '') === sel.name && (t.lang || '') === sel.lang);
+      if (idx < 0) idx = tracks.findIndex((t) => (t.name || '') === sel.name);
+      if (idx >= 0 && idx !== hls.audioTrack) {
+        hls.audioTrack = idx;
+        console.log(`[Plasma Audio] Faixa de áudio reaplicada após troca de nível: ${tracks[idx]?.name || idx}`);
+      }
+    } catch (e) {
+      console.warn('[Plasma Audio] reapply falhou:', e?.message);
+    }
+  }
+
+  // ---------- Matrix de idiomas/qualidade por servidor (scan via manifesto, sem tocar) ----------
+  function parseManifestMeta(text) {
+    const audio = [], subs = [], qset = new Set();
+    const attr = (line, key) => {
+      const m = line.match(new RegExp(`${key}=("[^"]*"|[^,]*)`, 'i'));
+      return m ? m[1].replace(/"/g, '').trim() : '';
+    };
+    for (const line of String(text || '').split('\n')) {
+      const L = line.trim();
+      if (L.startsWith('#EXT-X-MEDIA')) {
+        const type = attr(L, 'TYPE');
+        const lang = attr(L, 'LANGUAGE').toLowerCase();
+        const name = attr(L, 'NAME') || lang;
+        if (!lang && !name) continue;
+        if (type === 'AUDIO') audio.push({ lang, name });
+        else if (type === 'SUBTITLES') subs.push({ lang, name });
+      } else if (L.startsWith('#EXT-X-STREAM-INF')) {
+        const res = attr(L, 'RESOLUTION');
+        const h = Number(String(res).split('x')[1]);
+        if (h > 0) qset.add(h);
+      }
+    }
+    return { audio, subs, qualities: [...qset].sort((a, b) => b - a) };
+  }
+
+  function matrixLangsFor(langCode) {
+    // servidores cujo matrix diz ter o idioma (aliases aplicados)
+    const out = [];
+    const mx = state.player.langMatrix || {};
+    for (const [srvId, info] of Object.entries(mx)) {
+      const hit = (info.audio || []).some((a) => {
+        const hay = `${a.name || ''} ${a.lang || ''}`.toLowerCase();
+        return (AUDIO_LANG_ALIASES[langCode] || [langCode]).some((term) => term && hay.includes(term));
+      });
+      if (hit) out.push(srvId);
+    }
+    return out;
+  }
+
+  function langScanActive() { return Boolean(state.player.langScan?.active); }
+  function cancelLangScan() {
+    if (state.player.langScan) state.player.langScan.cancel = true;
+    state.player.langScan = null;
+  }
+
+  async function scanServerLanguages(serverId) {
+    const item = state.player.item;
+    if (!item?.tmdbId || !hasNativeHarvester()) return null;
+    const embedUrl = buildEmbedUrl(serverId, item, state.player.season, state.player.episode);
+    const slot = $('playerHarvesterSlot');
+    if (!slot) return null;
+    return new Promise((resolve) => {
+      let done = false;
+      let unsub = null;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        try { if (unsub) unsub(); } catch {}
+        try { slot.innerHTML = ''; } catch {}
+        clearTimeout(t1);
+        resolve(val);
+      };
+      const t1 = setTimeout(() => finish(null), 16000);
+      unsub = window.plasmaBridge.onStreamCaptured(async (payload) => {
+        if (done) return;
+        const entry = payload?.entry;
+        if (!entry?.url || !/\.m3u8/i.test(entry.url)) return;
+        try {
+          const relay = buildRelayUrl(entry.url, embedUrl);
+          const txt = await fetch(relay).then((r) => r.text());
+          const meta = parseManifestMeta(txt);
+          if (!meta.audio.length && !meta.subs.length && !meta.qualities.length) return; // playlist de mídia — ignorar
+          finish({
+            serverId,
+            audio: meta.audio,
+            subs: meta.subs,
+            qualities: meta.qualities,
+            entry: { ...entry, referer: embedUrl },
+            embedUrl,
+            at: Date.now(),
+          });
+        } catch { /* tenta próxima captura */ }
+      });
+      const wv = document.createElement('webview');
+      wv.setAttribute('partition', 'persist:plasma-player');
+      wv.setAttribute('allowpopups', 'false');
+      wv.style.width = '960px';
+      wv.style.height = '540px';
+      wv.addEventListener('dom-ready', () => { try { wv.setAudioMuted(true); } catch {} });
+      wv.addEventListener('did-fail-load', (e) => { if (e.isMainFrame && e.errorCode !== -3) finish(null); });
+      wv.addEventListener('did-stop-loading', () => {
+        [700, 2400, 5500].forEach((ms) => setTimeout(() => {
+          try {
+            const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : 0;
+            if (wcId && !done) window.plasmaBridge.triggerAutoPlay(wcId, false).catch(() => {});
+          } catch {}
+        }, ms));
+      });
+      slot.appendChild(wv);
+      wv.setAttribute('src', embedUrl);
+    });
+  }
+
+  async function startLanguageSweep() {
+    if (!state.player.open || !state.player.item?.tmdbId || !hasNativeHarvester()) return;
+    if (langScanActive()) return;
+    state.player.langMatrix = state.player.langMatrix || {};
+    const order = [];
+    for (const id of HARVEST_PRIORITY) if (EMBED_SERVERS.some((s) => s.id === id)) order.push(id);
+    for (const s2 of EMBED_SERVERS) if (!order.includes(s2.id)) order.push(s2.id);
+    const todo = order.filter((id) => !state.player.langMatrix[id]);
+    if (!todo.length) return;
+    state.player.langScan = { active: true };
+    console.log(`[Plasma Matrix] Escaneando idiomas/qualidade em ${todo.length} servidor(es)…`);
+    for (const id of todo) {
+      if (!state.player.langScan?.active || !state.player.open) break;
+      if (state.player.langMatrix[id]) continue;
+      const res = await scanServerLanguages(id);
+      if (res && state.player.open) {
+        state.player.langMatrix[id] = res;
+        renderAudioPopover();
+        console.log(`[Plasma Matrix] ${id}: áudio=[${res.audio.map((a) => a.lang || a.name).join(',')}] subs=${res.subs.length} até ${res.qualities[0] || '?'}p`);
+      }
+    }
+    if (state.player.langScan) state.player.langScan.active = false;
+    if (state.player.open) renderAudioPopover();
+  }
+
+  const ANIME_LANG_SERVERS = {
+    ja: ['kuhi_sub', 'vidnest_ani_sub'],
+    en: ['kuhi_dub', 'vidnest_ani_dub'],
+  };
+
+  // O servidor dedicado do idioma já está ativo e o stream é muxado (faixa única)? => idioma já satisfeito
+  function dedicatedAnimeLangServerMatches(code) {
+    const hosts = ANIME_LANG_SERVERS[code];
+    if (!hosts || !hosts.includes(state.player.serverId)) return false;
+    const hls = state.player.hlsInstance;
+    return !hls || (hls.audioTracks || []).length <= 1;
+  }
+
   function findMatchingHlsAudioTrack(hls, langCode) {
     return hls ? findMatchingTrackInList(hls.audioTracks, langCode) : -1;
   }
@@ -980,11 +1197,28 @@
 
     const aIdxRaw = findMatchingHlsAudioTrack(hls, as.langCode);
     const srvId = state.player.serverId;
-    const isSubAnimeHost = (srvId === 'megaplay_sub' || srvId === 'vidnest_ani_sub') && as.langCode === 'ja';
-    const isDubAnimeHost = (srvId === 'megaplay_dub' || srvId === 'vidnest_ani_dub') && as.langCode === 'en';
+    const isSubAnimeHost = (srvId === 'megaplay_sub' || srvId === 'vidnest_ani_sub' || srvId === 'kuhi_sub') && as.langCode === 'ja';
+    const isDubAnimeHost = (srvId === 'megaplay_dub' || srvId === 'vidnest_ani_dub' || srvId === 'kuhi_dub') && as.langCode === 'en';
     const untaggedSingle = (hls.audioTracks || []).length <= 1;
     const aIdx = aIdxRaw >= 0 ? aIdxRaw : ((isSubAnimeHost || isDubAnimeHost) && untaggedSingle ? 0 : -1);
     const sIdx = as.wantSubtitle ? findMatchingHlsSubtitleTrack(hls, as.langCode) : -1;
+    // Matrix: registra o que ESTE servidor tem (grátis — info já carregada)
+    try {
+      state.player.langMatrix = state.player.langMatrix || {};
+      const prev = state.player.langMatrix[srvId];
+      if (!prev || Date.now() - (prev.at || 0) > 30 * 60 * 1000) {
+        const lvls = (hls.levels || []).map((l) => Number(String(l.height || 0))).filter(Boolean);
+        state.player.langMatrix[srvId] = {
+          audio: (hls.audioTracks || []).map((t) => ({ lang: String(t.lang || '').toLowerCase(), name: t.name || '' })),
+          subs: (hls.subtitleTracks || []).map((t) => ({ lang: String(t.lang || '').toLowerCase(), name: t.name || '' })),
+          qualities: [...new Set(lvls)].sort((a, b) => b - a),
+          entry: state.player.harvestLastEntry ? { ...state.player.harvestLastEntry } : null,
+          embedUrl: state.player.currentUrl ? buildEmbedUrl(srvId, state.player.item, state.player.season, state.player.episode) : '',
+          at: Date.now(),
+        };
+        renderAudioPopover();
+      }
+    } catch {}
     console.log(
       `[Plasma AudioSearch] checkAudioSearchFor (${reason}) srv=${srvId} audioTracks=${JSON.stringify((hls.audioTracks || []).map((t) => ({ name: t.name || '', lang: t.lang || '' })))} subTracks=${(hls.subtitleTracks || []).length} aIdx=${aIdx} sIdx=${sIdx}`
     );
@@ -994,6 +1228,7 @@
       const srvName = EMBED_SERVERS.find((s) => s.id === srvId)?.label || srvId;
       clearAudioSearchTimers(as);
       if ((hls.audioTracks || []).length > aIdx) hls.audioTrack = aIdx;
+      rememberPreferredAudioTrack(hls, aIdx);
       state.player.activeAudioKey = `native:hls:${aIdx}`;
       state.player.activeAudioLabel = matched?.name || (isSubAnimeHost ? 'Japonês (Original SUB)' : isDubAnimeHost ? 'English (DUB)' : as.langLabel);
       if (as.wantSubtitle && sIdx >= 0) {
@@ -1017,6 +1252,7 @@
   }
 
   function cancelAudioLanguageSearch() {
+    cancelLangScan();
     if (state.player.audioSearch) {
       clearAudioSearchTimers(state.player.audioSearch);
       console.log('[Plasma AudioSearch] Busca cancelada e timers limpos.');
@@ -1044,6 +1280,20 @@
       watchdogTimer: null,
       embedProbeTimers: [],
     };
+    // Mapear todos os servidores ANTES de pular às cegas (uma varredura silenciosa)
+    if (state.player.kind === 'native' && hasNativeHarvester()) {
+      const total = EMBED_SERVERS.length;
+      const covered = Object.keys(state.player.langMatrix || {}).length;
+      if (covered < Math.ceil(total * 0.6)) {
+        toast(`🔍 Mapeando idiomas em ${total} servidores (uma vez só)…`);
+        startLanguageSweep().then(() => {
+          if (!state.player.audioSearch?.active) return; // cancelada durante o mapeamento
+          renderAudioPopover();
+          advanceAudioLanguageSearch('após mapeamento');
+        });
+        return true;
+      }
+    }
     return advanceAudioLanguageSearch('sem esse idioma');
   }
 
@@ -1054,9 +1304,10 @@
     clearAudioSearchTimers(as);
 
     const available = getServersForItem(state.player.item);
-    const ordered = [];
+    const matrixFirst = matrixLangsFor(as.langCode).filter((id) => !as.tried.has(id) && id !== state.player.serverId && available.some((s) => s.id === id));
+    const ordered = matrixFirst.slice();
     if (Number(state.player.item?.anilistId) > 0) {
-      const aniFirst = as.langCode === 'ja' ? ['megaplay_sub', 'vidnest_ani_sub'] : as.langCode === 'en' ? ['megaplay_dub', 'vidnest_ani_dub'] : [];
+      const aniFirst = as.langCode === 'ja' ? ['kuhi_sub', 'vidnest_ani_sub'] : as.langCode === 'en' ? ['kuhi_dub', 'vidnest_ani_dub'] : [];
       for (const id of aniFirst) {
         if (available.some((s) => s.id === id)) ordered.push(id);
       }
@@ -1158,7 +1409,7 @@
     const ordered = [];
     const hasAniList = Boolean(state.player.item && Number(state.player.item.anilistId) > 0);
     if (hasAniList) {
-      for (const id of ['megaplay_sub', 'vidnest_ani_sub']) {
+      for (const id of ['kuhi_sub', 'vidnest_ani_sub']) {
         if (available.some((s) => s.id === id)) ordered.push(id);
       }
     }
@@ -1185,6 +1436,7 @@
       stopHarvestSession({ clearSlot: true });
       destroyHlsInstance();
       toast('Player próprio indisponível nos servidores — abrindo player do servidor');
+      if (!state.currentProfile?.is_kids) toast('Dica: títulos assim costumam estar no 🧲 Torrent (com legendas inclusas)');
       const fallbackUrl = buildEmbedUrl(state.player.serverId, state.player.item, state.player.season, state.player.episode);
       navigatePlayerToEmbed(fallbackUrl);
       return false;
@@ -1235,6 +1487,7 @@
     video.style.cursor = 'pointer';
     viewport.appendChild(video);
     state.player.nativeVideoEl = video;
+    attachVideoDiagnostics(video, (msg) => handleFatalError(`vídeo não reproduzível (${msg})`), 'vídeo');
     bindCustomPlayerBar(video, relayUrl, Boolean(window.Hls && window.Hls.isSupported()));
 
     const restoreEmbedUrl = String(embedUrl || '').trim();
@@ -1253,7 +1506,8 @@
       }
     };
 
-    if (window.Hls && window.Hls.isSupported()) {
+    const isHlsSource = /\.m3u8(\?|$)/i.test(rawStreamUrl);
+    if (isHlsSource && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
         enableWorker: false,
         lowLatencyMode: false,
@@ -1287,10 +1541,16 @@
             const matchIdx = findMatchingHlsAudioTrack(hls, savedCode);
             if (matchIdx >= 0) {
               hls.audioTrack = matchIdx;
+              rememberPreferredAudioTrack(hls, matchIdx);
               state.player.activeAudioKey = `native:hls:${matchIdx}`;
               state.player.activeAudioLabel = hls.audioTracks[matchIdx]?.name || savedLang.label;
               renderAudioPopover();
               console.log(`[Plasma AudioPref] Aplicado direto (${savedCode}) no manifest de ${state.player.item.title}`);
+            } else if (dedicatedAnimeLangServerMatches(savedCode)) {
+              state.player.activeAudioKey = `preset:${savedCode}`;
+              state.player.activeAudioLabel = savedLang.short || savedLang.label;
+              renderAudioPopover();
+              console.log(`[Plasma AudioPref] ${savedCode}: já no servidor dedicado (áudio muxado) — sem busca.`);
             } else {
               console.log(`[Plasma AudioPref] Preferência (${savedCode}) ausente neste servidor — iniciando busca automática.`);
               toast(`Aplicando seu idioma salvo (${savedLang.label})…`);
@@ -1306,13 +1566,18 @@
         }
         if (!isAudioRestore) {
           toast('Reproduzindo no player próprio (sem anúncios do servidor)', 'success');
+          setTimeout(() => { if (state.player.open && !state.player.audioSearch?.active) startLanguageSweep(); }, 2500);
         }
       });
       hls.on(window.Hls.Events.LEVEL_SWITCHED, () => {
-        if (state.player.hlsInstance === hls) renderCustomQualityMenu(hls, video);
+        if (state.player.hlsInstance === hls) {
+          reapplyPreferredAudioTrack(hls);
+          renderCustomQualityMenu(hls, video);
+        }
       });
       hls.on(window.Hls.Events.AUDIO_TRACKS_UPDATED, () => {
         syncHlsTracksToState(hls);
+        if (state.player.hlsInstance === hls) reapplyPreferredAudioTrack(hls);
         if (state.player.audioSearch?.active && state.player.hlsInstance === hls) {
           checkAudioSearchFor(hls, 'AUDIO_TRACKS_UPDATED');
         }
@@ -1335,16 +1600,73 @@
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+      // iOS/Safari: HLS nativo
       video.src = relayUrl;
       video.play().catch(() => {});
     } else {
-      handleFatalError('hls-unsupported');
+      // Stream direto (mp4/webdav etc. — ex.: fontes Stremio): playback nativo
+      video.src = relayUrl;
+      video.addEventListener('loadedmetadata', () => {
+        if (!isAudioRestore) console.log('[Plasma Harvest] Stream direto carregado:', rawStreamUrl);
+      }, { once: true });
+      video.play().catch(() => {});
+      if (!isAudioRestore) toast('Reproduzindo stream direto', 'success');
     }
 
     return true;
   }
 
+  async function playKuhiDirect(srvDef, statusNote = '') {
+    const anilistId = Number(state.player.item?.anilistId);
+    if (!anilistId) return false;
+    const ep = state.player.episode || 1;
+    const t = srvDef.kuhiType || 'sub';
+    try {
+      const r = await fetch(`/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${t}`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = await r.json();
+      const stream = (data.streams || []).find((x) => x.url) || null;
+      if (!stream) throw new Error('sem streams');
+      console.log(`[Plasma Kuhi] ${srvDef.id} ep${ep}: provider=${data.provider} ${stream.url.slice(0, 90)}`);
+      // Legendas nativas do Kuhi (.ass/.srt) convertidas p/ VTT via proxy
+      if (t === 'sub') {
+        try {
+          const subs = (stream.subtitles || []).filter((x) => x.url && (x.format === 'ass' || x.format === 'srt'));
+          const pick = subs.find((x) => /pt|br(asil)?/i.test(x.language || ''))
+            || subs.find((x) => /full/i.test(x.language || ''))
+            || subs[0];
+          if (pick) {
+            const vr = await fetch(`/api/kuhi/vtt?url=${encodeURIComponent(pick.url)}`);
+            if (vr.ok) {
+              const vttText = await vr.text();
+              if (/^WEBVTT/.test(vttText.trim())) {
+                state.player.activeSubVtt = vttText;
+                state.player.activeSubLabel = pick.language || 'Legenda (Kuhi)';
+                state.player.activeSubLang = /pt|br/i.test(pick.language || '') ? 'pt' : 'en';
+                console.log(`[Plasma Kuhi] legenda aplicada: ${state.player.activeSubLabel} (${vttText.length}b)`);
+              }
+            }
+          }
+        } catch {}
+      }
+      const pseudoUrl = srvDef.animeUrl(anilistId, ep);
+      const played = playHarvestedM3u8({ url: stream.url, referer: stream.referer || 'https://flixcloud.cc/' }, pseudoUrl);
+      if (!played) throw new Error('playback falhou');
+      state.player.kind = 'native';
+      state.player.harvestWinnerId = srvDef.id;
+      saveWatchHistory();
+      return true;
+    } catch (e) {
+      console.warn('[Plasma Kuhi] falhou:', e.message || e);
+      return tryNextHarvestServer(`Kuhi (${t}) sem stream`);
+    }
+  }
+
   async function startHarvestPlayback(embedUrl, { resetTried = true, statusNote = '' } = {}) {
+    const kuhiSrv = EMBED_SERVERS.find((s3) => s3.id === state.player.serverId);
+    if (kuhiSrv?.direct && Number(state.player.item?.anilistId) > 0) {
+      return playKuhiDirect(kuhiSrv, statusNote);
+    }
     const cleanUrl = String(embedUrl || '').trim();
     if (!cleanUrl || !hasNativeHarvester()) {
       return navigatePlayerToEmbed(cleanUrl);
@@ -1746,6 +2068,7 @@
 
     viewport.appendChild(video);
     state.player.nativeVideoEl = video;
+    attachVideoDiagnostics(video, (msg) => toast(`Vídeo não reproduzível (${msg})`, 'error'), 'vídeo');
     bindCustomPlayerBar(video, streamUrl, /\.m3u8(\?|$)/i.test(streamUrl));
     renderCustomQualityMenu(null, video);
     video.play().catch(() => {});
@@ -1827,6 +2150,7 @@
             hls.currentLevel = lv;
             hls.nextLevel = lv;
             hls.loadLevel = lv;
+            setTimeout(() => reapplyPreferredAudioTrack(hls), 300);
             console.log(`[Plasma HLS] Qualidade alterada para level=${lv} (auto=${hls.autoLevelEnabled})`);
             if (lv >= 0 && video && Number.isFinite(video.currentTime) && video.currentTime > 0) {
               try {
@@ -2235,6 +2559,7 @@
         tmdbId: String(it.tmdbId),
         season: String(state.player.season || 1),
         episode: String(state.player.episode || 1),
+        title: String(it.title || it.name || ''),
       });
       const data = await api(`/api/online/subtitles?${qs.toString()}`);
       state.player.externalSubtitles = data.subtitles || [];
@@ -2266,18 +2591,43 @@
       });
     }
     if (state.player.open && state.player.nativeAudioTracks.length <= 1) {
-      blocks.push('<div class="muted small" style="padding:6px 12px 2px; line-height:1.4;">Este stream entregou apenas 1 faixa de áudio (sem troca de idioma no manifesto). Para usar o seletor interno de áudio do servidor, desative o modo <strong>Próprio</strong>.</div>');
+      blocks.push('<div class="muted small" style="padding:6px 12px 2px; line-height:1.4;">Este stream tem o áudio "muxado" (faixa única). Clicar num idioma abaixo troca automaticamente para o servidor que fala esse idioma.</div>');
     }
     blocks.push('<div class="track-section-label">Preferência de idioma</div>');
 
+    const mx = state.player.langMatrix || {};
+    const scanning = langScanActive();
     for (const lang of AUDIO_LANGUAGES) {
       const key = `preset:${lang.code}`;
       const active = state.player.activeAudioKey === key;
+      const srvs = matrixLangsFor(lang.code).filter((id) => id !== state.player.serverId);
+      const srvLabels = srvs.map((id) => EMBED_SERVERS.find((s2) => s2.id === id)?.label || id).slice(0, 3);
+      let badge = '';
+      if (srvLabels.length) {
+        badge = `<span class="track-opt-tag" title="Disponível em: ${esc(srvLabels.join(', '))}">📍 ${esc(srvLabels.join(', '))}</span>`;
+      } else if (scanning) {
+        badge = '<span class="track-opt-tag muted">🔍 verificando…</span>';
+      }
       blocks.push(`
         <button type="button" class="track-option ${active ? 'active' : ''}" data-audio-preset="${esc(lang.code)}">
           <span class="track-check">${active ? '✓' : ''}</span>
           <span class="track-opt-label">${esc(lang.label)}</span>
+          ${badge}
         </button>`);
+    }
+    const qRows = Object.entries(mx)
+      .filter(([id, info]) => id !== state.player.serverId && (info.qualities || []).length)
+      .map(([id, info]) => ({ id, max: Math.max(...info.qualities), label: EMBED_SERVERS.find((s2) => s2.id === id)?.label || id }))
+      .sort((a, b) => b.max - a.max)
+      .slice(0, 3);
+    if (qRows.length) {
+      blocks.push('<div class="track-section-label">Qualidade em outros servidores</div>');
+      qRows.forEach((q) => blocks.push(`
+        <div class="track-option" style="cursor:default;">
+          <span class="track-check"></span>
+          <span class="track-opt-label">${esc(q.label)}</span>
+          <span class="track-opt-tag">até ${q.max}p</span>
+        </div>`));
     }
 
     list.innerHTML = blocks.join('');
@@ -2288,6 +2638,7 @@
         if (!track) return;
         if (track.engine === 'hls' && state.player.hlsInstance) {
           state.player.hlsInstance.audioTrack = track.index;
+          rememberPreferredAudioTrack(state.player.hlsInstance, track.index);
         } else {
           const wcId = getActiveWebviewId();
           if (isElectron && wcId) {
@@ -2339,6 +2690,30 @@
             toast(`Áudio alterado para ${state.player.activeAudioLabel}!`, 'success');
             return;
           }
+          // TROCA DIRETA: animes têm servidor dedicado por idioma (áudio muxado no stream)
+          const animeHosts = (ANIME_LANG_SERVERS[lang.code] || []).filter((id) => getServersForItem(state.player.item).includes(id));
+          if (animeHosts.length) {
+            cancelAudioLanguageSearch();
+            if (animeHosts.includes(state.player.serverId)) {
+              state.player.activeAudioKey = `preset:${lang.code}`;
+              state.player.activeAudioLabel = lang.short || lang.label;
+              saveTitleAudioPref(state.player.item, lang.code);
+              renderAudioPopover();
+              toast(`Este servidor já toca em ${lang.short} (áudio original do stream)`, 'success');
+              return;
+            }
+            const nextId = animeHosts[0];
+            const nextLabel = EMBED_SERVERS.find((s2) => s2.id === nextId)?.label || nextId;
+            state.player.serverId = nextId;
+            state.player.activeAudioKey = `preset:${lang.code}`;
+            state.player.activeAudioLabel = lang.short || lang.label;
+            saveTitleAudioPref(state.player.item, lang.code);
+            paintPlayerServers(cachedExtraRepos);
+            const nextUrl = buildEmbedUrl(nextId, state.player.item, state.player.season, state.player.episode);
+            closeModal('audioPopover');
+            startHarvestPlayback(nextUrl, { resetTried: true, statusNote: `Trocando para ${nextLabel} (${lang.short})…` });
+            return;
+          }
           closeModal('audioPopover');
           startAudioLanguageSearch(lang);
           return;
@@ -2382,6 +2757,146 @@
         }
       };
     });
+  }
+
+  // ---------- Fontes Stremio (torrents + streams diretos) ----------
+  const TORRENT_LANGS = [
+    { v: 'all', label: 'Todos os idiomas' },
+    { v: 'pt-BR', label: 'Português (Brasil)' },
+    { v: 'pt', label: 'Português' },
+    { v: 'en', label: 'Inglês' },
+    { v: 'es', label: 'Espanhol' },
+    { v: 'ja', label: 'Japonês' },
+    { v: 'it', label: 'Italiano' },
+    { v: 'fr', label: 'Francês' },
+    { v: 'de', label: 'Alemão' },
+    { v: 'ko', label: 'Coreano' },
+    { v: 'ru', label: 'Russo' },
+  ];
+
+  function openTorrentsPopover() {
+    const pop = $('torrentsPopover');
+    const sel = $('torrentLangSel');
+    if (!sel.options.length) {
+      TORRENT_LANGS.forEach((l) => {
+        const o = document.createElement('option');
+        o.value = l.v; o.textContent = l.label;
+        sel.appendChild(o);
+      });
+      sel.value = 'pt-BR';
+      sel.onchange = () => {
+        const lbl = TORRENT_LANGS.find((l) => l.v === sel.value)?.label || sel.value;
+        $('torrentsCurrent').textContent = lbl;
+        loadTorrentStreams();
+      };
+    }
+    $('torrentsCurrent').textContent = TORRENT_LANGS.find((l) => l.v === sel.value)?.label || 'Todos';
+    openModal('torrentsPopover');
+    loadTorrentStreams();
+  }
+
+  async function loadTorrentStreams() {
+    const item = state.player.item;
+    const list = $('torrentsList');
+    if (!item?.tmdbId) { list.innerHTML = '<span class="muted">Abra um título primeiro.</span>'; return; }
+    const lang = $('torrentLangSel').value;
+    list.innerHTML = '<span class="muted">Consultando add-ons…</span>';
+    try {
+      const q = new URLSearchParams({ type: item.type || 'movie', tmdbId: item.tmdbId, season: state.player.season || 1, episode: state.player.episode || 1, lang });
+      const d = await api(`/api/stremio/streams?${q}`);
+      const rows = d.streams || [];
+      if (!rows.length) { list.innerHTML = '<span class="muted">Nenhuma fonte retornada pelos add-ons.</span>'; return; }
+      const esc = (t) => String(t || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      list.innerHTML = rows.map((r, i) => {
+        const badges = [
+          r.dubbed ? '<span class="track-opt-tag">🎙 DUB</span>' : (r.legendado ? '<span class="track-opt-tag">💬 LEG</span>' : ''),
+          (r.langs || []).slice(0, 4).map((l) => `<span class="track-opt-tag">${esc(l)}</span>`).join(''),
+          r.size ? `<span class="track-opt-tag">${esc(r.size)}</span>` : '',
+          r.multi ? '<span class="track-opt-tag">MULTI</span>' : '',
+        ].filter(Boolean).join(' ');
+        const actions = [
+          (r.direct || r.magnet) ? `<button class="btn btn-accent btn-sm" data-tplay="${i}">▶ Tocar</button>` : '',
+          r.magnet ? `<button class="btn btn-glass btn-sm" data-tcopy="${i}">📋 Magnet</button>` : '',
+        ].filter(Boolean).join(' ');
+        return `<div class="track-option" style="display:flex; justify-content:space-between; gap:10px; align-items:center; padding:9px 10px;">
+          <div style="min-width:0;">
+            <div class="track-opt-label" style="white-space:normal;" title="${esc(r.title)}">${esc(r.title)}</div>
+            <div style="margin-top:4px;">${badges} <span class="muted" style="font-size:.7rem;">· ${esc(r.addon)}</span></div>
+          </div>
+          <div style="display:flex; gap:6px; flex-shrink:0;">${actions}</div>
+        </div>`;
+      }).join('');
+      state.player.torrentRows = rows;
+      list.querySelectorAll('[data-tplay]').forEach((b) => {
+        b.onclick = () => {
+          const row = state.player.torrentRows[Number(b.dataset.tplay)];
+          if (!row) return;
+          if (row.direct && !row.magnet) {
+            playHarvestedM3u8({ url: row.direct, referer: '' }, '');
+            closeModal('torrentsPopover');
+            return;
+          }
+          playTorrentStream(row, b);
+        };
+      });
+      list.querySelectorAll('[data-tcopy]').forEach((b) => {
+        b.onclick = async () => {
+          const row = state.player.torrentRows[Number(b.dataset.tcopy)];
+          try { await navigator.clipboard.writeText(row.magnet); toast('Magnet copiado! Cole no seu cliente de torrent.', 'success'); }
+          catch { toast('Não consegui copiar — veja o console.', 'error'); console.log(row.magnet); }
+        };
+      });
+    } catch (e) {
+      list.innerHTML = `<span class="muted err">Erro: ${esc(e.message)}</span>`;
+    }
+  }
+
+  // Streaming progressivo via motor local (webtorrent): escolheu o torrent -> toca enquanto baixa
+  async function playTorrentStream(row, btn) {
+    const magnet = String(row?.magnet || '').trim();
+    if (!magnet) return;
+    const wasLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ conectando…';
+    try {
+      const r0 = await fetch('/api/torrent/play', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ magnet }) });
+      const j0 = await r0.json().catch(() => null);
+      if (!j0?.ok) throw new Error(j0?.error || 'motor não iniciou o torrent');
+      state.player.torrentActive = true;
+      const t0 = Date.now();
+      let lastPct = -1;
+      while (Date.now() - t0 < 180000) {
+        await new Promise((res) => setTimeout(res, 2000));
+        let st = null;
+        try { st = await (await fetch('/api/torrent/status')).json(); } catch { continue; }
+        if (!st?.ok) throw new Error('motor de torrent offline');
+        if (!st.active) throw new Error('torrent não está mais ativo');
+        if (st.error) throw new Error(st.error);
+        const pct = Math.round((st.progress || 0) * 100);
+        const speedMb = ((st.downloadSpeed || 0) / 1e6).toFixed(1);
+        const label = `⏳ ${pct}% · ${st.numPeers || 0} peers · ${speedMb} MB/s`;
+        if (label !== lastPct) { btn.textContent = label; lastPct = label; }
+        if (st.ready && st.picked != null && (st.downloaded || 0) > 3_000_000) {
+          closeModal('torrentsPopover');
+          // Legendas que vêm DENTRO do torrent (.srt/.vtt) — pt-BR primeiro
+          const base = `http://127.0.0.1:${st.port || 7017}`;
+          const subFiles = (st.files || [])
+            .filter((f) => /\.(srt|vtt)$/i.test(f.name || ''))
+            .map((f) => ({ url: `${base}/file/${f.index}`, label: (f.name || '').replace(/\.(srt|vtt)$/i, '') }))
+            .sort((x, y) => (Number(/pt|br|por/i.test(y.label)) - Number(/pt|br|por/i.test(x.label))))
+            .slice(0, 6);
+          playNativeVideoUrl(`${base}/file/${st.picked}`, subFiles);
+          state.player.torrentActive = true;
+          toast(`Streaming: ${st.name || st.pickedName || 'torrent'} (${pct}%${subFiles.length ? ` · ${subFiles.length} legenda(s) inclusas` : ''})`, 'success');
+          return;
+        }
+      }
+      throw new Error('tempo esgotado esperando peers');
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = wasLabel;
+      toast(`Torrent: ${e.message}`, 'error');
+    }
   }
 
   function renderCaptionsPopover() {
@@ -3229,7 +3744,7 @@
     state.player.episode = Math.max(1, Number(item.episode || 1));
     const availableForItem = getServersForItem(item);
     const hasAniListId = Number(item.anilistId) > 0;
-    const defaultServerId = hasAniListId ? 'megaplay_sub' : 'vidsrc';
+    const defaultServerId = hasAniListId ? 'kuhi_sub' : 'vidsrc';
     state.player.serverId =
       item.serverId && availableForItem.some((s) => s.id === item.serverId) ? item.serverId : defaultServerId;
     state.player.triedServers = new Set([state.player.serverId]);
@@ -3485,10 +4000,15 @@
   }
 
   function closePlayer() {
+    cancelLangScan();
     if (!state.player.open) return;
     closeAllTrackPopovers();
     clearPlayerTimers();
     cancelAudioLanguageSearch();
+    if (state.player.torrentActive) {
+      state.player.torrentActive = false;
+      fetch('/api/torrent/stop', { method: 'POST' }).catch(() => {});
+    }
     stopHarvestSession({ clearSlot: true });
     destroyHlsInstance();
     if (state.player.fullScreen) {
@@ -4505,6 +5025,7 @@
       $('searchResultsGrid').innerHTML = '';
       $('searchPeopleWrap').classList.add('hidden');
       $('searchArchiveWrap').classList.add('hidden');
+      $('searchCorrectionNotice')?.classList.add('hidden');
       $('btnSearchLoadMore').classList.add('hidden');
     }
 
@@ -4523,6 +5044,28 @@
       if (myReqId !== s.reqId) return;
 
       $('searchExactBadge').classList.toggle('hidden', !data.exactMode);
+
+      const correctionEl = $('searchCorrectionNotice');
+      if (reset && correctionEl) {
+        if (data.fallbackUsed && data.correctedFrom && data.effectiveQuery) {
+          correctionEl.innerHTML = `
+            <span>Mostrando resultados aproximados para <strong>${esc(data.effectiveQuery)}</strong> (em vez de <em>${esc(data.correctedFrom)}</em>).</span>
+            <button type="button" class="search-correction-link" data-search-exact="${esc(data.correctedFrom)}">Buscar exatamente por "${esc(data.correctedFrom)}"</button>
+          `;
+          correctionEl.classList.remove('hidden');
+          const exactBtn = correctionEl.querySelector('[data-search-exact]');
+          if (exactBtn) {
+            exactBtn.onclick = () => {
+              const rawExact = `"${exactBtn.dataset.searchExact}"`;
+              $('searchInput').value = rawExact;
+              runCatalogSearch(rawExact, true);
+            };
+          }
+        } else {
+          correctionEl.classList.add('hidden');
+          correctionEl.innerHTML = '';
+        }
+      }
 
       if (reset && (data.people || []).length) {
         $('searchPeopleWrap').classList.remove('hidden');
@@ -4564,7 +5107,9 @@
 
       $('searchResultsSub').textContent = data.exactMode
         ? `${formatNumber(s.items.length)} correspondência(s) exata(s)`
-        : `${formatNumber(s.items.length)} exibidos de ${formatNumber(s.totalResults)} resultados`;
+        : data.fallbackUsed
+          ? `${formatNumber(s.items.length)} resultado(s) aproximado(s)`
+          : `${formatNumber(s.items.length)} exibidos de ${formatNumber(s.totalResults)} resultados`;
 
       const hasMore = !data.exactMode && s.page < s.totalPages;
       $('btnSearchLoadMore').classList.toggle('hidden', !hasMore);
@@ -4574,9 +5119,13 @@
       if (reset && q) {
         const cleanQuery = q.replace(/^["'“”]|["'“”]$/g, '').trim();
         const isExact = Boolean(data.exactMode);
+        const archiveFallbackQ = !isExact && data.fallbackUsed && data.effectiveQuery ? String(data.effectiveQuery).trim() : '';
         Promise.all([
           api(`/api/custom/items?q=${encodeURIComponent(cleanQuery)}`).catch(() => []),
-          api(`/api/archive/search?q=${encodeURIComponent(cleanQuery)}&page=1`).catch(() => ({ results: [] })),
+          api(`/api/archive/search?q=${encodeURIComponent(cleanQuery)}&page=1`).catch(() => ({ results: [] }))
+            .then((res) => (!((res?.results || []).length) && archiveFallbackQ && archiveFallbackQ.toLowerCase() !== cleanQuery.toLowerCase()
+              ? api(`/api/archive/search?q=${encodeURIComponent(archiveFallbackQ)}&page=1`).catch(() => ({ results: [] }))
+              : res)),
         ]).then(([customs, arData]) => {
           if (myReqId !== s.reqId) return;
           const combined = [...(customs || []), ...(arData.results || []).slice(0, 12)].filter((it) =>
@@ -4670,11 +5219,16 @@
   }
 
   async function loadProfiles() {
-    state.profiles = await api('/api/profiles');
+    const [profs, switchPin] = await Promise.all([
+      api('/api/profiles'),
+      api('/api/profiles/switch-pin').catch(() => ({ required: false })),
+    ]);
+    state.profiles = profs;
+    state.profileSwitchPinRequired = Boolean(switchPin?.required);
     const savedId = Number(localStorage.getItem('plasma_profile_id') || 0);
-    const found = state.profiles.find((p) => p.id === savedId) || state.profiles[0];
-    if (found && !found.has_pin) {
-      await selectProfile(found, false);
+    const found = state.profiles.find((p) => p.id === savedId) || null;
+    if (found) {
+      await selectProfile(found, false); // volta direto pro perfil deste dispositivo, sem escolher de novo
     } else {
       showProfileGate();
     }
@@ -4698,7 +5252,7 @@
       card.onclick = () => {
         const prof = state.profiles.find((p) => p.id === Number(card.dataset.profileId));
         if (!prof) return;
-        if (prof.has_pin) {
+        if (prof.has_pin && state.profileSwitchPinRequired) {
           promptPinModal(`Perfil: ${prof.name}`, 'Digite o PIN deste perfil para entrar.', async (pin) => {
             try {
               const res = await api(`/api/profiles/${prof.id}/verify-pin`, { method: 'POST', body: { pin } });
@@ -4762,6 +5316,25 @@
     const infoEl = $('settingsProfilesInfo');
     const listEl = $('settingsProfilesList');
     const addBtn = $('btnSettingsAddProfile');
+    const switchTgl = $('profileSwitchPinToggle');
+    if (switchTgl) {
+      switchTgl.checked = Boolean(state.profileSwitchPinRequired);
+      switchTgl.disabled = !(state.profiles || []).some((p) => p.is_master && p.has_pin);
+      switchTgl.onchange = () => {
+        const wanted = switchTgl.checked;
+        switchTgl.checked = !wanted; // só confirma depois do pin/POST
+        requireMasterPinIfNeeded(async () => {
+          try {
+            const r = await api('/api/profiles/switch-pin', { method: 'POST', body: { required: wanted, masterPin: state.unlockedMasterPin || '' } });
+            state.profileSwitchPinRequired = Boolean(r?.required);
+            switchTgl.checked = Boolean(r?.required);
+            toast(r?.required ? 'PIN será pedido ao trocar de perfil.' : 'Troca de perfil livre (pin só para administrar).', 'success');
+          } catch (err) {
+            toast(err.message);
+          }
+        });
+      };
+    }
     const isMaster = Boolean(state.currentProfile?.is_master);
 
     if (!isMaster) {
@@ -5242,6 +5815,16 @@
     document.querySelectorAll('[data-accent-val]').forEach((btn) => {
       btn.onclick = () => applyAccent(btn.dataset.accentVal);
     });
+    $('btnSaveSubdl').onclick = async () => {
+      try {
+        const apiKey = $('subdlKeyInput').value.trim();
+        await api('/api/settings/subdl', { method: 'POST', body: { apiKey } });
+        $('subdlKeyInput').value = '';
+        toast('Chave SubDL salva! Legendas por nome ativadas.', 'success');
+      } catch (err) {
+        toast(err.message);
+      }
+    };
     $('btnSaveTmdb').onclick = async () => {
       try {
         const apiKey = $('tmdbKeyInput').value.trim();
@@ -5527,6 +6110,9 @@
       detectLiveTracks(false);
       openModal('audioPopover');
     };
+    const kidsNow = Boolean(state.currentProfile?.is_kids);
+    $('btnPlayerTorrents').classList.toggle('hidden', kidsNow);
+    $('btnPlayerTorrents').onclick = kidsNow ? () => toast('Torrent indisponível no perfil infantil.') : openTorrentsPopover;
     $('btnPlayerCaptions').onclick = (e) => {
       e.stopPropagation();
       closeAllTrackPopovers();

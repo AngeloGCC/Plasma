@@ -1,6 +1,7 @@
 'use strict';
 
 // Adaptador Cloud Supabase + TMDB + Internet Archive + OpenSubtitles para o Plasma
+const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (sub.wyzie.io/redeem) — limite do tier free se aplica
 // Funciona 100% no GitHub Pages, Android APK, iPhone PWA e Electron com sincronização real!
 (() => {
   const SUPABASE_URL = 'https://uenapmeypsdyjwuiumbf.supabase.co';
@@ -130,18 +131,169 @@
     return cachedTmdbKey;
   }
 
-  async function fetchTmdb(endpointPath) {
+  async function fetchTmdb(endpointPath, lang = 'pt-BR') {
     const key = await getTmdbKeyCloud();
     if (!key) throw new Error('NO_TMDB_KEY');
-    const cacheKey = `${endpointPath}::${key.slice(0, 6)}`;
+    const cacheKey = `${endpointPath}::${lang}::${key.slice(0, 6)}`;
     const c = TMDB_CACHE.get(cacheKey);
     if (c && Date.now() - c.ts < CACHE_TTL) return c.data;
     const sep = endpointPath.includes('?') ? '&' : '?';
-    const res = await fetch(`https://api.themoviedb.org/3/${endpointPath}${sep}api_key=${encodeURIComponent(key)}&language=pt-BR`);
+    const res = await fetch(`https://api.themoviedb.org/3/${endpointPath}${sep}api_key=${encodeURIComponent(key)}&language=${encodeURIComponent(lang)}`);
     if (!res.ok) throw new Error(`TMDB HTTP ${res.status}`);
     const data = await res.json();
     TMDB_CACHE.set(cacheKey, { ts: Date.now(), data });
     return data;
+  }
+
+  // ---------- Normalização & Fallback Rápido de Busca (Zero Dependências) ----------
+  const SEARCH_STOPWORDS = new Set(['o', 'a', 'os', 'as', 'um', 'uma', 'de', 'do', 'da', 'dos', 'das', 'e', 'em', 'no', 'na', 'the', 'an', 'of', 'in', 'to', 'and']);
+
+  function normalizeSearchText(str = '') {
+    return String(str || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/['’`´]/g, '')
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function damerauDistance(a, b) {
+    const la = a.length;
+    const lb = b.length;
+    if (!la) return lb;
+    if (!lb) return la;
+    const dp = Array.from({ length: la + 1 }, () => new Uint16Array(lb + 1));
+    for (let i = 0; i <= la; i++) dp[i][0] = i;
+    for (let j = 0; j <= lb; j++) dp[0][j] = j;
+    for (let i = 1; i <= la; i++) {
+      for (let j = 1; j <= lb; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+          val = Math.min(val, dp[i - 2][j - 2] + 1);
+        }
+        dp[i][j] = val;
+      }
+    }
+    return dp[la][lb];
+  }
+
+  function tokenPairSimilarity(qTok, tTok) {
+    if (!qTok || !tTok) return 0;
+    if (qTok === tTok) return 1;
+    if (tTok.startsWith(qTok) && qTok.length >= 3) return 0.92;
+    const maxLen = Math.max(qTok.length, tTok.length);
+    if (maxLen > 24 || Math.abs(qTok.length - tTok.length) > Math.ceil(maxLen * 0.5)) return 0;
+    return 1 - damerauDistance(qTok, tTok) / maxLen;
+  }
+
+  function fuzzySimilarity(queryNorm, targetNorm) {
+    if (!queryNorm || !targetNorm) return 0;
+    if (queryNorm === targetNorm) return 1;
+
+    const qCompact = queryNorm.replace(/\s+/g, '');
+    const tCompact = targetNorm.replace(/\s+/g, '');
+    if (qCompact === tCompact) return 0.99;
+
+    let best = 0;
+    if (targetNorm.includes(queryNorm)) {
+      best = 0.88 + 0.1 * (queryNorm.length / Math.max(queryNorm.length, targetNorm.length));
+    } else if (qCompact.length >= 4 && tCompact.includes(qCompact)) {
+      best = 0.84 + 0.1 * (qCompact.length / Math.max(qCompact.length, tCompact.length));
+    }
+
+    const maxLen = Math.max(queryNorm.length, targetNorm.length);
+    if (maxLen <= 48) {
+      best = Math.max(best, 1 - damerauDistance(queryNorm, targetNorm) / maxLen);
+    }
+    const maxCLen = Math.max(qCompact.length, tCompact.length);
+    if (maxCLen <= 48 && Math.abs(qCompact.length - tCompact.length) <= 4) {
+      best = Math.max(best, 1 - damerauDistance(qCompact, tCompact) / maxCLen);
+    }
+
+    const qTokens = queryNorm.split(' ').filter((w) => w.length >= 2 && !SEARCH_STOPWORDS.has(w));
+    const tTokens = targetNorm.split(' ').filter((w) => w.length >= 2 && !SEARCH_STOPWORDS.has(w));
+    if (qTokens.length && tTokens.length) {
+      let sum = 0;
+      for (const qt of qTokens) {
+        let tokBest = 0;
+        for (const tt of tTokens) {
+          const s = tokenPairSimilarity(qt, tt);
+          if (s > tokBest) tokBest = s;
+        }
+        sum += tokBest;
+      }
+      const tokenScore = sum / qTokens.length;
+      const lenPenalty = qTokens.length === 1 && tTokens.length > 4 ? 0.94 : 1;
+      best = Math.max(best, tokenScore * lenPenalty);
+    }
+    return best;
+  }
+
+  function scoreTmdbCandidate(queryNorm, item) {
+    const s1 = fuzzySimilarity(queryNorm, normalizeSearchText(item.title || ''));
+    const s2 = fuzzySimilarity(queryNorm, normalizeSearchText(item.originalTitle || ''));
+    return Math.max(s1, s2);
+  }
+
+  function buildFallbackSearchAttempts(cleanQ) {
+    const norm = normalizeSearchText(cleanQ);
+    const attempts = [];
+    const seen = new Set();
+    const add = (q, lang = 'pt-BR') => {
+      const trimmed = String(q || '').trim();
+      if (!trimmed || trimmed.length < 3) return;
+      const key = `${lang}::${trimmed.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      attempts.push({ q: trimmed, lang });
+    };
+
+    if (norm && norm !== cleanQ.toLowerCase()) add(norm, 'pt-BR');
+    add(cleanQ, 'en-US');
+    if (norm && norm !== cleanQ.toLowerCase()) add(norm, 'en-US');
+
+    const words = norm.split(' ').filter(Boolean);
+    const meaningful = words.filter((w) => w.length >= 3 && !SEARCH_STOPWORDS.has(w));
+    const noLeading = words.length > 1 && SEARCH_STOPWORDS.has(words[0]) ? words.slice(1).join(' ') : '';
+    if (noLeading && noLeading !== norm) {
+      add(noLeading, 'pt-BR');
+    }
+
+    if (meaningful.length >= 2) {
+      const longest = [...meaningful].sort((a, b) => b.length - a.length);
+      add(longest[0], 'pt-BR');
+      if (longest[1]) add(longest[1], 'pt-BR');
+      if (meaningful.length >= 3) {
+        add(longest.slice(0, 2).join(' '), 'pt-BR');
+      }
+      const w0 = longest[0];
+      if (w0.length >= 5) {
+        add(w0.slice(0, Math.max(4, Math.min(5, Math.floor(w0.length * 0.55)))), 'pt-BR');
+      }
+    } else if (meaningful.length === 1) {
+      const w = meaningful[0];
+      if (w.length >= 5) {
+        add(w.slice(0, Math.max(4, w.length - 2)), 'pt-BR');
+        const mid = Math.max(4, Math.min(5, Math.floor(w.length * 0.55)));
+        add(w.slice(0, mid), 'pt-BR');
+        add(w.slice(0, mid), 'en-US');
+      }
+      if (w.length >= 6) {
+        add(w.slice(Math.floor(w.length * 0.35)), 'pt-BR');
+      }
+    }
+
+    return attempts.slice(0, 8);
+  }
+
+  function minFallbackScore(queryNorm) {
+    const len = queryNorm.replace(/\s+/g, '').length;
+    if (len <= 4) return 0.68;
+    if (len <= 6) return 0.60;
+    return 0.55;
   }
 
   const ADULT_CONTENT_RE = /\b(porn|porno|pornografia|xxx|hentai|xvideos|xnxx|pornhub|xhamster|redtube|youporn|brazzers|bangbros|onlyfans|chaturbate|stripchat|bongacams|livejasmin|camsoda|rule34|nhentai|hanime|erotica|nsfw|milf|bukkake|gangbang|bdsm|camgirl|escort|sex\s*tape|hardcore\s*sex|jav\s*uncensored)\b/i;
@@ -874,7 +1026,20 @@
         repoId: r.repo_id,
         status: r.status,
       }));
-      return q ? rows.filter((r) => (r.title + ' ' + r.overview).toLowerCase().includes(q)) : rows;
+      const qNorm = normalizeSearchText(q);
+      return qNorm
+        ? rows
+            .map((r) => {
+              const hay = normalizeSearchText(`${r.title} ${r.overview} ${r.category}`);
+              const subHit = hay.includes(qNorm);
+              const titleScore = fuzzySimilarity(qNorm, normalizeSearchText(r.title));
+              const score = subHit ? Math.max(0.95, titleScore) : titleScore;
+              return { r, score };
+            })
+            .filter((x) => x.score >= (qNorm.length <= 4 ? 0.68 : 0.6))
+            .sort((a, b) => b.score - a.score)
+            .map((x) => x.r)
+        : rows;
     }
     if (pathname === '/api/custom/items' && method === 'POST') {
       const rawUrl = String(body.url || '').trim();
@@ -1477,18 +1642,43 @@
       const exactMode = Boolean(qMatch);
       const cleanQ = (qMatch ? qMatch[1] : rawQ).trim();
       if (isAdultText(cleanQ)) {
-        return { results: [], people: [], exactMode, hasKey: true, page: 1, totalPages: 1, totalResults: 0 };
+        return { results: [], people: [], exactMode, hasKey: true, page: 1, totalPages: 1, totalResults: 0, fallbackUsed: false, correctedFrom: null, effectiveQuery: null };
       }
       const isPureYear = !exactMode && /^\d{4}$/.test(cleanQ) && Number(cleanQ) >= 1888 && Number(cleanQ) <= 2035;
       const effectiveYear = yearParam || (isPureYear ? cleanQ : '');
-      if (!cleanQ && !effectiveYear) return { results: [], people: [], exactMode, hasKey: true, page: 1, totalPages: 1, totalResults: 0 };
+      if (!cleanQ && !effectiveYear) return { results: [], people: [], exactMode, hasKey: true, page: 1, totalPages: 1, totalResults: 0, fallbackUsed: false, correctedFrom: null, effectiveQuery: null };
 
       const kids = await getActiveKidsPolicy();
       const needle = cleanQ.toLowerCase();
+      const queryNorm = normalizeSearchText(cleanQ);
       let people = [];
       let rawItems = [];
       let totalPages = 1;
       let totalResults = 0;
+      let fallbackUsed = false;
+      let correctedFrom = null;
+      let effectiveQuery = null;
+
+      const filterAndMap = (items) => {
+        const seen = new Set();
+        const out = [];
+        for (const r of items) {
+          if (!r || r.adult || (!r.poster_path && !r.backdrop_path)) continue;
+          if (mediaFilter === 'anime' && !((r.genre_ids || []).includes(16) || r.original_language === 'ja')) continue;
+          const resolvedType = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : r.title ? 'movie' : 'tv';
+          if (!passesKidsItemFilter(r, resolvedType, kids)) continue;
+          const it = mapTmdbItem(r);
+          if (isAdultText(`${it.title} ${it.originalTitle} ${it.overview}`)) continue;
+          if (effectiveYear && !String(it.year || '').startsWith(effectiveYear)) continue;
+          if (minRating > 0 && it.rating < minRating) continue;
+          if (exactMode && !it.title.toLowerCase().includes(needle) && !it.originalTitle.toLowerCase().includes(needle)) continue;
+          const k = `${it.type}:${it.tmdbId}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          out.push(it);
+        }
+        return out;
+      };
 
       if (effectiveYear && (!cleanQ || isPureYear)) {
         const isTv = mediaFilter === 'tv' || mediaFilter === 'anime';
@@ -1501,23 +1691,55 @@
         totalResults = d.total_results || rawItems.length;
       } else if (scope === 'person') {
         const dp = await fetchTmdb(`search/person?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}`);
-        people = (dp.results || []).slice(0, 12).map((p) => ({
+        let personRows = dp.results || [];
+        if (exactMode) personRows = personRows.filter((p) => String(p.name || '').toLowerCase().includes(needle));
+        people = personRows.slice(0, 12).map((p) => ({
           id: p.id, name: p.name, department: p.known_for_department || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '',
         }));
-        for (const p of (dp.results || []).slice(0, 6)) {
+        if (page === 1 && !exactMode && queryNorm.length >= 3 && people.length === 0) {
+          const attempts = buildFallbackSearchAttempts(cleanQ);
+          const candidateMap = new Map();
+          for (let i = 0; i < attempts.length; i += 3) {
+            const batch = attempts.slice(i, i + 3);
+            const responses = await Promise.all(
+              batch.map((a) => fetchTmdb(`search/person?include_adult=false&page=1&query=${encodeURIComponent(a.q)}`, a.lang).catch(() => ({ results: [] })))
+            );
+            for (const resp of responses) {
+              for (const p of resp.results || []) {
+                if (!p || !p.id || candidateMap.has(p.id)) continue;
+                const score = fuzzySimilarity(queryNorm, normalizeSearchText(p.name || ''));
+                if (score >= minFallbackScore(queryNorm)) candidateMap.set(p.id, { p, score });
+              }
+            }
+            const best = [...candidateMap.values()].sort((a, b) => b.score - a.score)[0];
+            if (best && best.score >= 0.72) break;
+          }
+          const ranked = [...candidateMap.values()].sort((a, b) => b.score - a.score || Number(b.p.popularity || 0) - Number(a.p.popularity || 0));
+          if (ranked.length) {
+            personRows = ranked.map((x) => x.p);
+            people = personRows.slice(0, 12).map((p) => ({
+              id: p.id, name: p.name, department: p.known_for_department || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '',
+            }));
+            fallbackUsed = true;
+            correctedFrom = cleanQ;
+            effectiveQuery = people[0].name;
+            totalPages = 1;
+          }
+        }
+        for (const p of personRows.slice(0, 6)) {
           for (const kf of p.known_for || []) rawItems.push(kf);
         }
-        totalPages = Math.min(20, dp.total_pages || 1);
+        if (!fallbackUsed) totalPages = Math.min(20, dp.total_pages || 1);
         totalResults = rawItems.length;
       } else {
-        const ep = mediaFilter === 'movie'
-          ? `search/movie?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}${effectiveYear ? `&primary_release_year=${effectiveYear}` : ''}`
+        const makeSearchEp = (qVal) => (mediaFilter === 'movie'
+          ? `search/movie?include_adult=false&page=${page}&query=${encodeURIComponent(qVal)}${effectiveYear ? `&primary_release_year=${effectiveYear}` : ''}`
           : mediaFilter === 'tv' || mediaFilter === 'anime'
-            ? `search/tv?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}${effectiveYear ? `&first_air_date_year=${effectiveYear}` : ''}`
-            : `search/multi?include_adult=false&page=${page}&query=${encodeURIComponent(cleanQ)}`;
-        const d = await fetchTmdb(ep);
+            ? `search/tv?include_adult=false&page=${page}&query=${encodeURIComponent(qVal)}${effectiveYear ? `&first_air_date_year=${effectiveYear}` : ''}`
+            : `search/multi?include_adult=false&page=${page}&query=${encodeURIComponent(qVal)}`);
+        const d = await fetchTmdb(makeSearchEp(cleanQ));
         if (scope === 'all') {
-          people = (d.results || []).filter((r) => r.media_type === 'person').slice(0, 10).map((p) => ({
+          people = (d.results || []).filter((r) => r.media_type === 'person' && (!exactMode || String(r.name || '').toLowerCase().includes(needle))).slice(0, 10).map((p) => ({
             id: p.id, name: p.name, department: p.known_for_department || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '',
           }));
         }
@@ -1529,24 +1751,82 @@
         totalResults = d.total_results || rawItems.length;
       }
 
-      const seen = new Set();
-      const results = [];
-      for (const r of rawItems) {
-        if (!r || r.adult || (!r.poster_path && !r.backdrop_path)) continue;
-        if (mediaFilter === 'anime' && !((r.genre_ids || []).includes(16) || r.original_language === 'ja')) continue;
-        const resolvedType = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : r.title ? 'movie' : 'tv';
-        if (!passesKidsItemFilter(r, resolvedType, kids)) continue;
-        const it = mapTmdbItem(r);
-        if (isAdultText(`${it.title} ${it.originalTitle} ${it.overview}`)) continue;
-        if (effectiveYear && !String(it.year || '').startsWith(effectiveYear)) continue;
-        if (minRating > 0 && it.rating < minRating) continue;
-        if (exactMode && !it.title.toLowerCase().includes(needle) && !it.originalTitle.toLowerCase().includes(needle)) continue;
-        const k = `${it.type}:${it.tmdbId}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        results.push(it);
+      let results = filterAndMap(rawItems);
+
+      // Fallback rápido no modo nuvem/Android (normalização, en-US, prefixo/tokens + re-ranking fuzzy)
+      if (scope !== 'person' && !(effectiveYear && (!cleanQ || isPureYear)) && page === 1 && !exactMode && queryNorm.length >= 3 && people.length === 0) {
+        const primaryBestScore = results.reduce((mx, it) => Math.max(mx, scoreTmdbCandidate(queryNorm, it)), 0);
+        if (results.length === 0 || primaryBestScore < 0.52) {
+          const threshold = minFallbackScore(queryNorm);
+          const attempts = buildFallbackSearchAttempts(cleanQ);
+          const fallbackItems = new Map();
+          const fallbackPeople = new Map();
+          const primaryItemsByKey = new Map(results.map((it) => [`${it.type}:${it.tmdbId}`, { item: it, score: scoreTmdbCandidate(queryNorm, it) }]));
+          const makeFbEp = (qVal) => (mediaFilter === 'movie'
+            ? `search/movie?include_adult=false&page=1&query=${encodeURIComponent(qVal)}${effectiveYear ? `&primary_release_year=${effectiveYear}` : ''}`
+            : mediaFilter === 'tv' || mediaFilter === 'anime'
+              ? `search/tv?include_adult=false&page=1&query=${encodeURIComponent(qVal)}${effectiveYear ? `&first_air_date_year=${effectiveYear}` : ''}`
+              : `search/multi?include_adult=false&page=1&query=${encodeURIComponent(qVal)}`);
+
+          for (let i = 0; i < attempts.length; i += 3) {
+            const batch = attempts.slice(i, i + 3);
+            const responses = await Promise.all(
+              batch.map((a) => fetchTmdb(makeFbEp(a.q), a.lang).then((d) => ({ d, lang: a.lang })).catch(() => ({ d: { results: [] }, lang: a.lang })))
+            );
+            for (const { d, lang } of responses) {
+              for (const r of d.results || []) {
+                if (!r || r.adult) continue;
+                if (r.media_type === 'person') {
+                  if (scope === 'all') {
+                    const score = fuzzySimilarity(queryNorm, normalizeSearchText(r.name || ''));
+                    if (score >= threshold && !fallbackPeople.has(r.id)) fallbackPeople.set(r.id, { p: r, score });
+                  }
+                  continue;
+                }
+                const mapped = filterAndMap([{ ...r, media_type: r.media_type || (mediaFilter === 'movie' ? 'movie' : 'tv') }]);
+                for (const item of mapped) {
+                  const key = `${item.type}:${item.tmdbId}`;
+                  const score = scoreTmdbCandidate(queryNorm, item);
+                  if (score < threshold) continue;
+                  const prev = fallbackItems.get(key);
+                  const pop = Number(r.popularity || 0);
+                  if (!prev || score > prev.score || (score === prev.score && lang === 'pt-BR' && prev.lang !== 'pt-BR')) {
+                    fallbackItems.set(key, { item, score, lang, pop });
+                  }
+                }
+              }
+            }
+            const topItem = [...fallbackItems.values()].sort((a, b) => b.score - a.score)[0];
+            const topPerson = [...fallbackPeople.values()].sort((a, b) => b.score - a.score)[0];
+            if ((topItem && topItem.score >= 0.72) || (topPerson && topPerson.score >= 0.78)) break;
+          }
+
+          if (fallbackItems.size > 0 || fallbackPeople.size > 0) {
+            for (const [k, v] of primaryItemsByKey) {
+              if (!fallbackItems.has(k) && v.score >= threshold) fallbackItems.set(k, { ...v, lang: 'pt-BR', pop: 0 });
+            }
+            const rankedItems = [...fallbackItems.values()].sort((a, b) => (b.score - a.score) || (b.pop - a.pop) || (Number(b.item.rating || 0) - Number(a.item.rating || 0)));
+            const rankedPeople = [...fallbackPeople.values()].sort((a, b) => (b.score - a.score) || (Number(b.p.popularity || 0) - Number(a.p.popularity || 0)));
+            const bestItemScore = rankedItems[0]?.score || 0;
+            const bestPersonScore = rankedPeople[0]?.score || 0;
+            if (bestItemScore > primaryBestScore || bestPersonScore >= threshold) {
+              results = rankedItems.map((x) => x.item);
+              if (rankedPeople.length && (bestPersonScore >= 0.72 || bestPersonScore >= bestItemScore - 0.15)) {
+                people = rankedPeople.slice(0, 10).map(({ p }) => ({
+                  id: p.id, name: p.name, department: p.known_for_department || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '',
+                }));
+              }
+              fallbackUsed = true;
+              correctedFrom = cleanQ;
+              effectiveQuery = bestPersonScore > bestItemScore && people[0] ? people[0].name : (results[0]?.title || people[0]?.name || null);
+              totalPages = 1;
+              totalResults = results.length;
+            }
+          }
+        }
       }
-      return { results, people, exactMode, hasKey: true, page, totalPages, totalResults: exactMode ? results.length : totalResults };
+
+      return { results, people, exactMode, hasKey: true, page, totalPages, totalResults: exactMode ? results.length : totalResults, fallbackUsed, correctedFrom, effectiveQuery };
     }
 
     if (pathname === '/api/online/subtitles' && method === 'GET') {
@@ -1617,6 +1897,33 @@
             _rank: m.rank,
           });
         }
+        // --- Wyzie (fonte extra: ~140 idiomas, inclui traduções automáticas) ---
+        try {
+          const wy = await fetch(`https://sub.wyzie.ru/search?id=${encodeURIComponent(imdbId)}${type === 'tv' ? `&season=${season}&episode=${episode}` : ''}&key=${WYZIE_KEY}`);
+          if (wy.ok) {
+            const warr = await wy.json();
+            for (const w of (Array.isArray(warr) ? warr : [])) {
+              if (!w?.url || !w?.language) continue;
+              const langRaw = String(w.language).toLowerCase();
+              const m = LANG_NAMES[langRaw] || LANG_NAMES[langRaw.split('-')[0]];
+              if (!m) continue;
+              const maxPer = m.rank <= 3 ? 5 : 2;
+              const cnt = (perLang.get(m.label) || 0) + 1;
+              if (cnt > maxPer) continue;
+              perLang.set(m.label, cnt);
+              subtitles.push({
+                id: String(w.id || `wyzie-${langRaw}-${cnt}`),
+                code: m.code,
+                baseLabel: m.label,
+                label: cnt > 1 ? `${m.label} (Wyzie ${cnt})` : `${m.label} · Wyzie`,
+                url: String(w.url),
+                format: String(w.format || 'srt'),
+                _rank: m.rank + 0.5,
+              });
+            }
+          }
+        } catch {}
+
         subtitles.sort((a, b) => (a._rank - b._rank) || a.label.localeCompare(b.label));
         return { imdbId, subtitles: subtitles.map(({ _rank, ...rest }) => rest) };
       } catch {

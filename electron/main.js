@@ -33,6 +33,9 @@ const AD_REDIRECT_RE = /(yourbestplace\.top|pulsevideo|\/click\?.*(?:zone|aff|su
 
 const NSFW_FILTER_LIST_URL = 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nsfw.txt';
 
+// Player próprio: autoplay SEM gesto (colheita + embeds iniciam sozinhos)
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
 // Buffer circular do "Modo Colheita" (captura de streams .m3u8 na sessão persist:plasma-player)
 const MAX_CAPTURED_STREAMS = 10;
 const capturedStreams = [];
@@ -58,7 +61,8 @@ function recordCapturedStream(details, sourceEvent = 'onResponseStarted') {
     }
 
     const isM3u8 = /\.m3u8(\?|$|#)/i.test(rawUrl) || rawUrl.toLowerCase().includes('.m3u8') || /mpegurl/i.test(contentType);
-    if (!isM3u8) return;
+    const isVideoFile = rType === 'media' && /\.(mp4|webm)(\?|$|#)/i.test(rawUrl);
+    if (!isM3u8 && !isVideoFile) return;
 
     const status = Number(details?.statusCode || 200);
     if (sourceEvent === 'onResponseStarted' && (status < 200 || status >= 400)) return;
@@ -74,6 +78,7 @@ function recordCapturedStream(details, sourceEvent = 'onResponseStarted') {
       statusCode: status,
       sourceEvent,
       timestamp: Date.now(),
+      kind: isM3u8 ? 'hls' : 'file',
     };
 
     const existingIdx = capturedStreams.findIndex((x) => x.url === rawUrl);
@@ -461,8 +466,30 @@ ipcMain.handle('plasma:adblock-reset-count', () => {
 // IPC do "Modo Colheita"
 ipcMain.handle('player:get-captured-streams', () => ({
   count: capturedStreams.length,
-  streams: capturedStreams.slice(),
+  streams: capturedStreams.slice().sort((a, b) => (a.kind === 'hls' ? 0 : 1) - (b.kind === 'hls' ? 0 : 1)),
 }));
+
+// Kick de autoplay com gesto real (players que exigem clique para começar)
+const AUTOPLAY_KICK_JS = `(function(){
+  try {
+    const sels = ['.jw-display-icon-container','.vjs-big-play-button','.plyr__control--overlaid','[class*="big-play"]','[class*="play-button"]','[class*="playButton"]','button[aria-label*="lay" i]','.ytp-large-play-button'];
+    for (let i = 0; i < sels.length; i++) { const b = document.querySelector(sels[i]); if (b) { b.click(); break; } }
+    document.querySelectorAll('video').forEach(function (v) {
+      try { v.muted = true; const p = v.play(); if (p && p.catch) p.catch(function(){}); } catch (e) {}
+    });
+    return true;
+  } catch (e) { return String(e && e.message || e); }
+})();`;
+
+ipcMain.handle('player:auto-play', (_event, wcId) => {
+  try {
+    const wc = webContents.fromId(Number(wcId) || 0);
+    if (!wc || wc.isDestroyed()) return { ok: false, error: 'webContents inexistente' };
+    return wc.executeJavaScript(AUTOPLAY_KICK_JS, true).then((r) => ({ ok: true, result: r })).catch((e) => ({ ok: false, error: String(e) }));
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+});
 
 ipcMain.handle('player:clear-captured-streams', () => {
   capturedStreams.length = 0;
