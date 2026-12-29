@@ -898,7 +898,7 @@
     return `/api/relay?${params.toString()}`;
   }
 
-  const HARVEST_TIMEOUT_MS = 15000;
+  const HARVEST_TIMEOUT_MS = 18000;
   const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'vidrock', 'vidnest', 'vidora', 'multiembed'];
 
   const AUDIO_LANG_ALIASES = {
@@ -1689,10 +1689,11 @@
     let dead = false;
     try {
       const host = String(srvDef.origin).replace(/^https?:\/\//, '').replace(/\/$/, '');
-      const r = await fetch(`/api/server-health?host=${encodeURIComponent(host)}`, { signal: AbortSignal.timeout(6000) });
+      const r = await fetch(`/api/server-health?host=${encodeURIComponent(host)}`, { signal: AbortSignal.timeout(8000) });
       const j = await r.json().catch(() => null);
-      dead = !j?.ok;
-    } catch { dead = true; }
+      // SÓ DNS-morto (ou conexão recusada) pula a corrida. Lento/timeout = tenta do mesmo jeito.
+      dead = Boolean(j?.dnsFail) || (j && j.ok === false && j.timedOut === false && !j.status);
+    } catch { dead = false; }
     srvHealthCache.set(srvDef.id, { until: now + 10 * 60000, dead });
     return dead;
   }

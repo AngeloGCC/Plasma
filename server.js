@@ -878,13 +878,16 @@ async function handleApi(req, res, urlObj) {
     try {
       const t0 = Date.now();
       const ctl = new AbortController();
-      const timer = setTimeout(() => ctl.abort(), 3500);
+      const timer = setTimeout(() => ctl.abort(), 5000);
       const r = await fetch(`https://${host}/`, { signal: ctl.signal, redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0' } });
       clearTimeout(timer);
       try { r.body?.cancel?.(); } catch {}
       return sendJson(res, 200, { ok: r.status < 500, status: r.status, ms: Date.now() - t0 });
     } catch (e) {
-      return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 80) });
+      const msg = String(e?.cause?.code || e?.message || '');
+      const dnsFail = /ENOTFOUND|EAI_AGAIN/i.test(msg);
+      const timedOut = /abort|timeout|terminate/i.test(msg);
+      return sendJson(res, 200, { ok: false, dnsFail, timedOut, error: msg.slice(0, 80) });
     }
   }
 
