@@ -1413,6 +1413,31 @@
     console.log(`[Plasma AudioPref] Salvo ${code} para`, getAudioPrefKeys(item));
   }
 
+  // Padrão Netflix/Miruro: o idioma escolhido é da SÉRIE — a troca de episódio
+  // escolhe o servidor-alvo ANTES de tocar, em vez de tocar errado e consertar depois.
+  function applyAudioPrefToServerSelection() {
+    try {
+      const it = state.player.item;
+      if (!it) return;
+      const code = getTitleAudioPref(it);
+      if (!code || code === 'auto') return;
+      const map = {
+        ja: ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'],
+        en: ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'],
+      };
+      const hosts = map[code];
+      if (!hosts) return; // pt-BR etc.: a caça existente cobre
+      const avail = getServersForItem(it).map((s) => s.id || s);
+      const target = hosts.find((id) => avail.includes(id));
+      if (target && target !== state.player.serverId) {
+        state.player.serverId = target;
+        state.player.triedServers = new Set([target]);
+        paintPlayerServers(cachedExtraRepos);
+        console.log(`[Plasma AudioPref] episódio novo → servidor do idioma ${code}: ${target}`);
+      }
+    } catch {}
+  }
+
   function getTitleAudioPref(item) {
     for (const k of getAudioPrefKeys(item)) {
       try {
@@ -4545,6 +4570,7 @@
     }
 
     const playCurrent = async () => {
+      applyAudioPrefToServerSelection();
       if (state.player.harvestMode && hasNativeHarvester()) {
         state.player.harvestTried = new Set();
         const preferred = pickNextHarvestServerId();
