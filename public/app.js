@@ -923,37 +923,51 @@
     playerOsdTimer = setTimeout(() => el.classList.add('hidden'), 780);
   }
 
-  // Preview de miniatura (frame) na barra de progresso — carrega lazy no 1º hover com o menor nível HLS
-  const SCRUB_BUCKET_SEC = 5;
+  // Preview de miniatura (frame) na barra de progresso — pré-aquece metadados sem baixar vídeo e busca imediata (leading-edge)
   const scrubPreview = {
     sourceUrl: '',
     isHls: false,
     videoEl: null,
     hls: null,
     offscreen: null,
-    debounce: null,
+    prewarmTimer: null,
+    seekWatchdog: null,
+    bucketSec: 8,
+    manifestReady: false,
+    hlsStarted: false,
+    isSeeking: false,
     activeBucket: -1,
     activeSec: -1,
     drawnBucket: -1,
     seekingBucket: -1,
     seekingTargetSec: -1,
-    pendingSec: null,
-    pendingBucket: -1,
+    queuedSec: null,
+    queuedBucket: -1,
     cache: new Map(),
     ready: false,
   };
 
-  function clearScrubPreviewCanvas() {
+  function getScrubBucketSec(dur) {
+    if (!dur || !Number.isFinite(dur) || dur <= 0) return 8;
+    return Math.max(4, Math.min(12, Math.round(dur / 240)));
+  }
+
+  function setScrubPreviewLoading(loading) {
+    const canvas = $('cpbPreviewCanvas');
+    if (canvas) canvas.classList.toggle('loading', Boolean(loading));
+  }
+
+  function clearScrubPreviewCanvas(showLoading = false) {
     const canvas = $('cpbPreviewCanvas');
     if (!canvas) return;
     try {
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.fillStyle = '#0d0e16';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
       }
     } catch {}
     scrubPreview.drawnBucket = -1;
+    setScrubPreviewLoading(showLoading);
   }
 
   function drawVideoToPreviewCanvas(canvas, pv) {
@@ -975,19 +989,47 @@
     }
   }
 
+  function drawCachedBucketToCanvas(bucket, isExact = true) {
+    const dataUrl = scrubPreview.cache.get(bucket);
+    const canvas = $('cpbPreviewCanvas');
+    if (!dataUrl || !canvas) return false;
+    if (scrubPreview.drawnBucket === bucket) {
+      if (isExact) setScrubPreviewLoading(false);
+      return true;
+    }
+    const expectedActive = scrubPreview.activeBucket;
+    const img = new Image();
+    img.onload = () => {
+      if (Math.abs(scrubPreview.activeBucket - expectedActive) > 1) return;
+      try {
+        canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
+        scrubPreview.drawnBucket = bucket;
+        setScrubPreviewLoading(!isExact || scrubPreview.activeBucket !== bucket);
+      } catch {}
+    };
+    img.src = dataUrl;
+    return true;
+  }
+
   function destroyScrubPreview() {
-    clearTimeout(scrubPreview.debounce);
-    scrubPreview.debounce = null;
+    clearTimeout(scrubPreview.prewarmTimer);
+    scrubPreview.prewarmTimer = null;
+    clearTimeout(scrubPreview.seekWatchdog);
+    scrubPreview.seekWatchdog = null;
     scrubPreview.sourceUrl = '';
     scrubPreview.isHls = false;
     scrubPreview.ready = false;
+    scrubPreview.manifestReady = false;
+    scrubPreview.hlsStarted = false;
+    scrubPreview.isSeeking = false;
+    scrubPreview.bucketSec = 8;
     scrubPreview.activeBucket = -1;
     scrubPreview.activeSec = -1;
     scrubPreview.drawnBucket = -1;
     scrubPreview.seekingBucket = -1;
     scrubPreview.seekingTargetSec = -1;
-    scrubPreview.pendingSec = null;
-    scrubPreview.pendingBucket = -1;
+    scrubPreview.queuedSec = null;
+    scrubPreview.queuedBucket = -1;
     scrubPreview.cache.clear();
     if (scrubPreview.hls) {
       try { scrubPreview.hls.destroy(); } catch {}
@@ -1002,7 +1044,21 @@
       } catch {}
       scrubPreview.videoEl = null;
     }
-    clearScrubPreviewCanvas();
+    clearScrubPreviewCanvas(false);
+  }
+
+  function flushQueuedScrubSeek(pv) {
+    if (!pv || pv !== scrubPreview.videoEl) return;
+    if (scrubPreview.queuedSec === null || scrubPreview.isSeeking) return;
+    const nextSec = scrubPreview.queuedSec;
+    const nextBucket = scrubPreview.queuedBucket;
+    scrubPreview.queuedSec = null;
+    scrubPreview.queuedBucket = -1;
+    if (scrubPreview.cache.has(nextBucket)) {
+      if (scrubPreview.activeBucket === nextBucket) drawCachedBucketToCanvas(nextBucket, true);
+      return;
+    }
+    performScrubPreviewSeek(pv, nextSec, nextBucket);
   }
 
   function captureScrubPreviewFrame(pv) {
@@ -1011,15 +1067,21 @@
     const actualSec = Number(pv.currentTime);
     if (!Number.isFinite(actualSec)) return;
 
-    // Ignora seeked atrasado ou inicial (t=0) que não corresponde ao ponto solicitado
+    const bucketSec = scrubPreview.bucketSec || 8;
     const targetSec = scrubPreview.seekingTargetSec;
-    if (targetSec >= 0 && Math.abs(actualSec - targetSec) > SCRUB_BUCKET_SEC + 6) {
+    const tolerance = Math.max(bucketSec + 6, 15);
+    // Ignora seeked inicial (t=0) ou de outra busca que não chegou perto do alvo
+    if (targetSec >= 0 && Math.abs(actualSec - targetSec) > tolerance) {
       return;
     }
 
-    const bucket = targetSec >= 0 && Math.abs(actualSec - targetSec) <= SCRUB_BUCKET_SEC
+    clearTimeout(scrubPreview.seekWatchdog);
+    scrubPreview.seekWatchdog = null;
+    scrubPreview.isSeeking = false;
+
+    const bucket = targetSec >= 0 && Math.abs(actualSec - targetSec) <= bucketSec
       ? scrubPreview.seekingBucket
-      : Math.floor(actualSec / SCRUB_BUCKET_SEC);
+      : Math.floor(actualSec / bucketSec);
 
     if (!scrubPreview.offscreen) {
       const oc = document.createElement('canvas');
@@ -1029,59 +1091,96 @@
     }
 
     const drawn = drawVideoToPreviewCanvas(scrubPreview.offscreen, pv);
-    if (!drawn) return;
-
-    if (bucket >= 0) {
+    if (drawn && bucket >= 0) {
       try {
-        if (scrubPreview.cache.size >= 60) {
+        if (scrubPreview.cache.size >= 80) {
           const firstKey = scrubPreview.cache.keys().next().value;
           scrubPreview.cache.delete(firstKey);
         }
         scrubPreview.cache.set(bucket, scrubPreview.offscreen.toDataURL('image/jpeg', 0.65));
       } catch {}
-    }
 
-    // Só pinta no tooltip se o cursor continuar no mesmo ponto da timeline
-    const activeMatch = bucket === scrubPreview.activeBucket
-      || (scrubPreview.activeSec >= 0 && Math.abs(actualSec - scrubPreview.activeSec) <= SCRUB_BUCKET_SEC);
-    if (activeMatch) {
-      const canvas = $('cpbPreviewCanvas');
-      if (canvas) {
-        try {
-          canvas.getContext('2d')?.drawImage(scrubPreview.offscreen, 0, 0, canvas.width, canvas.height);
-          scrubPreview.drawnBucket = scrubPreview.activeBucket;
-        } catch {}
+      const exactMatch = bucket === scrubPreview.activeBucket;
+      const nearMatch = Math.abs(bucket - scrubPreview.activeBucket) <= 1
+        || (scrubPreview.activeSec >= 0 && Math.abs(actualSec - scrubPreview.activeSec) <= bucketSec * 1.5);
+      if (exactMatch || nearMatch) {
+        const canvas = $('cpbPreviewCanvas');
+        if (canvas) {
+          try {
+            canvas.getContext('2d')?.drawImage(scrubPreview.offscreen, 0, 0, canvas.width, canvas.height);
+            scrubPreview.drawnBucket = bucket;
+            setScrubPreviewLoading(!exactMatch && scrubPreview.queuedSec !== null);
+          } catch {}
+        }
       }
     }
+
+    flushQueuedScrubSeek(pv);
   }
 
   function performScrubPreviewSeek(pv, sec, bucket) {
     if (!pv || pv !== scrubPreview.videoEl) return;
     const dur = pv.duration && Number.isFinite(pv.duration) ? pv.duration : 0;
     const clampedSec = dur > 0 ? Math.max(0, Math.min(dur - 0.5, sec)) : Math.max(0, sec);
+
+    if (scrubPreview.hls && !scrubPreview.hlsStarted) {
+      if (!scrubPreview.manifestReady) {
+        scrubPreview.queuedSec = clampedSec;
+        scrubPreview.queuedBucket = bucket;
+        return;
+      }
+      scrubPreview.hlsStarted = true;
+      scrubPreview.isSeeking = true;
+      scrubPreview.seekingBucket = bucket;
+      scrubPreview.seekingTargetSec = clampedSec;
+      clearTimeout(scrubPreview.seekWatchdog);
+      scrubPreview.seekWatchdog = setTimeout(() => {
+        if (pv !== scrubPreview.videoEl) return;
+        scrubPreview.isSeeking = false;
+        flushQueuedScrubSeek(pv);
+      }, 2200);
+      try { scrubPreview.hls.startLoad(clampedSec); } catch {}
+      return;
+    }
+
+    if (pv.readyState < 1) {
+      scrubPreview.queuedSec = clampedSec;
+      scrubPreview.queuedBucket = bucket;
+      return;
+    }
+
     scrubPreview.seekingBucket = bucket;
     scrubPreview.seekingTargetSec = clampedSec;
-    scrubPreview.pendingSec = null;
-    scrubPreview.pendingBucket = -1;
-    if (pv.readyState >= 2 && Math.abs(pv.currentTime - clampedSec) < 0.25) {
+
+    if (pv.readyState >= 2 && Math.abs(pv.currentTime - clampedSec) < 0.35) {
       captureScrubPreviewFrame(pv);
       return;
     }
-    try { pv.currentTime = clampedSec; } catch {}
+
+    scrubPreview.isSeeking = true;
+    clearTimeout(scrubPreview.seekWatchdog);
+    scrubPreview.seekWatchdog = setTimeout(() => {
+      if (pv !== scrubPreview.videoEl) return;
+      scrubPreview.isSeeking = false;
+      flushQueuedScrubSeek(pv);
+    }, 1800);
+    try { pv.currentTime = clampedSec; } catch {
+      scrubPreview.isSeeking = false;
+    }
   }
 
-  function ensureScrubPreviewLoaded(sourceUrl, isHls, initialSec = null, initialBucket = -1) {
+  function ensureScrubPreviewLoaded(sourceUrl, isHls) {
     if (!sourceUrl) return null;
     if (scrubPreview.videoEl && scrubPreview.sourceUrl === sourceUrl) return scrubPreview.videoEl;
     const prevActiveSec = scrubPreview.activeSec;
     const prevActiveBucket = scrubPreview.activeBucket;
+    const prevBucketSec = scrubPreview.bucketSec;
     destroyScrubPreview();
     scrubPreview.sourceUrl = sourceUrl;
     scrubPreview.isHls = Boolean(isHls);
-    scrubPreview.activeSec = prevActiveSec >= 0 ? prevActiveSec : (initialSec !== null ? initialSec : -1);
-    scrubPreview.activeBucket = prevActiveBucket >= 0 ? prevActiveBucket : initialBucket;
-    scrubPreview.pendingSec = initialSec;
-    scrubPreview.pendingBucket = initialBucket;
+    scrubPreview.bucketSec = prevBucketSec || 8;
+    scrubPreview.activeSec = prevActiveSec;
+    scrubPreview.activeBucket = prevActiveBucket;
 
     const pv = document.createElement('video');
     pv.muted = true;
@@ -1095,8 +1194,14 @@
     pv.addEventListener('loadedmetadata', () => {
       if (pv !== scrubPreview.videoEl) return;
       scrubPreview.ready = true;
-      if (scrubPreview.pendingSec !== null) {
-        performScrubPreviewSeek(pv, scrubPreview.pendingSec, scrubPreview.pendingBucket);
+      if (scrubPreview.seekingTargetSec >= 0) {
+        const dur = pv.duration && Number.isFinite(pv.duration) ? pv.duration : 0;
+        const clamped = dur > 0 ? Math.max(0, Math.min(dur - 0.5, scrubPreview.seekingTargetSec)) : scrubPreview.seekingTargetSec;
+        if (Math.abs(pv.currentTime - clamped) >= 0.5) {
+          try { pv.currentTime = clamped; } catch {}
+        }
+      } else {
+        flushQueuedScrubSeek(pv);
       }
     });
     pv.addEventListener('seeked', () => {
@@ -1127,12 +1232,12 @@
       hls.attachMedia(pv);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (scrubPreview.hls !== hls) return;
+        scrubPreview.manifestReady = true;
         try {
           const vIdx = (hls.levels || []).findIndex((l) => (l.width || 0) > 0);
           hls.currentLevel = vIdx >= 0 ? vIdx : 0;
         } catch {}
-        const startAt = scrubPreview.pendingSec !== null ? Math.max(0, scrubPreview.pendingSec) : 0;
-        try { hls.startLoad(startAt); } catch {}
+        flushQueuedScrubSeek(pv);
       });
       hls.on(window.Hls.Events.ERROR, (_ev, data) => {
         if (!data?.fatal || scrubPreview.hls !== hls) return;
@@ -1148,50 +1253,71 @@
     return pv;
   }
 
-  function requestScrubPreviewFrame(sec, sourceUrl, isHls) {
+  function scheduleScrubPreviewPrewarm(sourceUrl, isHls, dur = 0) {
+    clearTimeout(scrubPreview.prewarmTimer);
+    scrubPreview.prewarmTimer = null;
+    if (!sourceUrl) return;
+    scrubPreview.prewarmTimer = setTimeout(() => {
+      scrubPreview.prewarmTimer = null;
+      if (!state.player.open) return;
+      if (scrubPreview.videoEl && scrubPreview.sourceUrl === sourceUrl) return;
+      if (dur > 0) scrubPreview.bucketSec = getScrubBucketSec(dur);
+      ensureScrubPreviewLoaded(sourceUrl, isHls);
+    }, 1000);
+  }
+
+  function requestScrubPreviewFrame(sec, sourceUrl, isHls, mainVideo = null) {
     const canvas = $('cpbPreviewCanvas');
     if (!canvas || !sourceUrl || !Number.isFinite(sec)) return;
     if (scrubPreview.sourceUrl && scrubPreview.sourceUrl !== sourceUrl) {
       destroyScrubPreview();
     }
+    const dur = mainVideo?.duration && Number.isFinite(mainVideo.duration) ? mainVideo.duration : 0;
+    const bucketSec = getScrubBucketSec(dur);
+    scrubPreview.bucketSec = bucketSec;
+
     const clampedSec = Math.max(0, sec);
-    const bucket = Math.floor(clampedSec / SCRUB_BUCKET_SEC);
+    const bucket = Math.floor(clampedSec / bucketSec);
+    const targetSec = dur > 0 ? Math.min(dur - 0.5, bucket * bucketSec + bucketSec * 0.5) : clampedSec;
     scrubPreview.activeBucket = bucket;
     scrubPreview.activeSec = clampedSec;
 
+    // 1. Frame instantâneo (0ms) se o ponto estiver no cache
     if (scrubPreview.cache.has(bucket)) {
-      clearTimeout(scrubPreview.debounce);
-      scrubPreview.debounce = null;
-      if (scrubPreview.drawnBucket === bucket) return;
-      const img = new Image();
-      const targetBucket = bucket;
-      img.onload = () => {
-        if (scrubPreview.activeBucket !== targetBucket) return;
-        try {
-          canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
-          scrubPreview.drawnBucket = targetBucket;
-        } catch {}
-      };
-      img.src = scrubPreview.cache.get(bucket);
+      drawCachedBucketToCanvas(bucket, true);
       return;
     }
 
-    if (scrubPreview.drawnBucket !== bucket) {
-      clearScrubPreviewCanvas();
+    // 2. Frame instantâneo (0ms) direto do <video> principal se o cursor estiver perto da posição atual
+    if (mainVideo && mainVideo.readyState >= 2 && mainVideo.videoWidth > 0 && Math.abs(clampedSec - (mainVideo.currentTime || 0)) <= Math.max(3, bucketSec * 0.6)) {
+      if (drawVideoToPreviewCanvas(canvas, mainVideo)) {
+        scrubPreview.drawnBucket = bucket;
+        setScrubPreviewLoading(false);
+        try { scrubPreview.cache.set(bucket, canvas.toDataURL('image/jpeg', 0.65)); } catch {}
+        return;
+      }
     }
 
-    clearTimeout(scrubPreview.debounce);
-    scrubPreview.debounce = setTimeout(() => {
-      const targetSec = scrubPreview.activeSec >= 0 ? scrubPreview.activeSec : clampedSec;
-      const targetBucket = scrubPreview.activeBucket >= 0 ? scrubPreview.activeBucket : bucket;
-      const pv = ensureScrubPreviewLoaded(sourceUrl, isHls, targetSec, targetBucket);
-      if (!pv) return;
-      scrubPreview.pendingSec = targetSec;
-      scrubPreview.pendingBucket = targetBucket;
-      if (pv.readyState >= 1) {
-        performScrubPreviewSeek(pv, targetSec, targetBucket);
-      }
-    }, 120);
+    // 3. Enquanto carrega: mostra vizinho imediato (±1 bucket) se existir no cache, ou limpa se pulou para longe
+    if (scrubPreview.cache.has(bucket - 1)) {
+      drawCachedBucketToCanvas(bucket - 1, false);
+    } else if (scrubPreview.cache.has(bucket + 1)) {
+      drawCachedBucketToCanvas(bucket + 1, false);
+    } else if (Math.abs(scrubPreview.drawnBucket - bucket) > 1) {
+      clearScrubPreviewCanvas(true);
+    } else {
+      setScrubPreviewLoading(true);
+    }
+
+    // 4. Leading-edge: se não há busca em andamento, inicia IMEDIATAMENTE; senão enfileira apenas o último ponto
+    const pv = ensureScrubPreviewLoaded(sourceUrl, isHls);
+    if (!pv) return;
+    if (scrubPreview.isSeeking) {
+      scrubPreview.queuedSec = targetSec;
+      scrubPreview.queuedBucket = bucket;
+    } else {
+      performScrubPreviewSeek(pv, targetSec, bucket);
+    }
   }
 
   function stopHarvestSession({ clearSlot = true } = {}) {
@@ -2810,6 +2936,9 @@
     video.addEventListener('volumechange', updateVolIcons);
     video.addEventListener('timeupdate', () => updateTimeAndProgress());
     video.addEventListener('loadedmetadata', () => updateTimeAndProgress());
+    video.addEventListener('loadeddata', () => {
+      if (previewSourceUrl) scheduleScrubPreviewPrewarm(previewSourceUrl, previewIsHls, video.duration || 0);
+    }, { once: true });
     video.addEventListener('durationchange', () => updateTimeAndProgress());
     video.addEventListener('seeking', () => updateTimeAndProgress());
     video.addEventListener('seeked', () => updateTimeAndProgress());
@@ -2907,7 +3036,7 @@
         hoverTip.style.left = `${clampedPct}%`;
         hoverTip.classList.remove('hidden');
         if (previewSourceUrl) {
-          requestScrubPreviewFrame(hoverSec, previewSourceUrl, previewIsHls);
+          requestScrubPreviewFrame(hoverSec, previewSourceUrl, previewIsHls, video);
         }
         return hoverSec;
       };
