@@ -871,6 +871,23 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
+  // Health check barato de servidores embed (DNS + resposta inicial; cache no client)
+  if (pathname === '/api/server-health' && method === 'GET') {
+    const host = String(urlObj.searchParams.get('host') || '').trim().toLowerCase();
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host)) return sendError(res, 400, 'host inválido.');
+    try {
+      const t0 = Date.now();
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 3500);
+      const r = await fetch(`https://${host}/`, { signal: ctl.signal, redirect: 'follow', headers: { 'User-Agent': 'Mozilla/5.0' } });
+      clearTimeout(timer);
+      try { r.body?.cancel?.(); } catch {}
+      return sendJson(res, 200, { ok: r.status < 500, status: r.status, ms: Date.now() - t0 });
+    } catch (e) {
+      return sendJson(res, 200, { ok: false, error: String(e.message || e).slice(0, 80) });
+    }
+  }
+
   if (pathname === '/api/health' && method === 'GET') {
     return sendJson(res, 200, { ok: true, name: 'Plasma', version: '2.5.0' });
   }

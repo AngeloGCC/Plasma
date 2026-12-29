@@ -132,13 +132,7 @@
       movie: (id) => `https://vidrock.net/movie/${id}`,
       tv: (id, s, e) => `https://vidrock.net/tv/${id}/${s}/${e}`,
     },
-    {
-      id: 'viduki',
-      label: 'Viduki',
-      origin: 'https://www.viduki.net/',
-      movie: (id) => `https://www.viduki.net/1/movie/${id}`,
-      tv: (id, s, e) => `https://www.viduki.net/1/tv/${id}/${s}/${e}`,
-    },
+    
     {
       id: 'vidnest',
       label: 'Vidnest',
@@ -168,13 +162,7 @@
       movie: (id) => `https://vidora.su/movie/${id}`,
       tv: (id, s, e) => `https://vidora.su/tv/${id}/${s}/${e}`,
     },
-    {
-      id: 'vidjoy',
-      label: 'VidJoy',
-      origin: 'https://vidjoy.pro/',
-      movie: (id) => `https://vidjoy.pro/embed/movie/${id}`,
-      tv: (id, s, e) => `https://vidjoy.pro/embed/tv/${id}/${s}/${e}`,
-    },
+    
     {
       id: 'multiembed',
       label: 'MultiEmbed',
@@ -911,7 +899,7 @@
   }
 
   const HARVEST_TIMEOUT_MS = 15000;
-  const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'mapple', 'vidrock', 'viduki', 'vidnest', 'vidora', 'vidjoy', 'multiembed'];
+  const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'vidrock', 'vidnest', 'vidora', 'multiembed'];
 
   const AUDIO_LANG_ALIASES = {
     'pt-br': ['pt-br', 'pt_br', 'ptbr', 'ptb', 'pob', 'br', 'brazil', 'brasil', 'portugues', 'portuguese', 'dub', 'dublado', 'pt'],
@@ -1051,6 +1039,8 @@
   async function scanServerLanguages(serverId) {
     const item = state.player.item;
     if (!item?.tmdbId || !hasNativeHarvester()) return null;
+    const scanDef = EMBED_SERVERS.find((s3) => s3.id === serverId);
+    if (scanDef && await isServerUnhealthy(scanDef)) return null; // morto: pula em ~0s (cache)
     const embedUrl = buildEmbedUrl(serverId, item, state.player.season, state.player.episode);
     const slot = $('playerHarvesterSlot');
     if (!slot) return null;
@@ -1065,7 +1055,7 @@
         clearTimeout(t1);
         resolve(val);
       };
-      const t1 = setTimeout(() => finish(null), 16000);
+      const t1 = setTimeout(() => finish(null), 9000);
       unsub = window.plasmaBridge.onStreamCaptured(async (payload) => {
         if (done) return;
         const entry = payload?.entry;
@@ -1404,7 +1394,29 @@
     return EMBED_SERVERS.filter((s) => !s.animeOnly);
   }
 
-  function pickNextHarvestServerId() {
+  function srvStats() {
+    try { return JSON.parse(localStorage.getItem('plasma_srv_stats') || '{}'); } catch { return {}; }
+  }
+  function srvStatBump(id, ok) {
+    if (!id) return;
+    try {
+      const st = srvStats();
+      const e = st[id] || { ok: 0, fail: 0 };
+      if (ok) e.ok += 1; else e.fail += 1;
+      e.last = Date.now();
+      st[id] = e;
+      localStorage.setItem('plasma_srv_stats', JSON.stringify(st));
+    } catch {}
+  }
+  function srvScore(id) {
+    const e = srvStats()[id];
+    if (!e) return 0;
+    const total = e.ok + e.fail;
+    const recency = e.last ? Math.max(0, 1 - (Date.now() - e.last) / (7 * 86400000)) : 0;
+    return (e.ok / total) * 0.7 + recency * 0.3;
+  }
+
+  function orderedHarvestServers() {
     const available = getServersForItem(state.player.item);
     const ordered = [];
     const hasAniList = Boolean(state.player.item && Number(state.player.item.anilistId) > 0);
@@ -1419,10 +1431,14 @@
     for (const id of HARVEST_PRIORITY) {
       if (!ordered.includes(id) && available.some((s) => s.id === id)) ordered.push(id);
     }
-    for (const s of available) {
-      if (!ordered.includes(s.id)) ordered.push(s.id);
-    }
-    return ordered.find((id) => !state.player.harvestTried.has(id)) || '';
+    const rest = available.map((s) => s.id).filter((id) => !ordered.includes(id));
+    rest.sort((x, y) => srvScore(y) - srvScore(x));
+    ordered.push(...rest);
+    return ordered;
+  }
+
+  function pickNextHarvestServerId() {
+    return orderedHarvestServers().find((id) => !state.player.harvestTried.has(id)) || '';
   }
 
   function tryNextHarvestServer(reason = '') {
@@ -1441,6 +1457,7 @@
       navigatePlayerToEmbed(fallbackUrl);
       return false;
     }
+    srvStatBump(state.player.serverId, false);
     const prevLabel = EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId;
     const nextLabel = EMBED_SERVERS.find((s) => s.id === nextId)?.label || nextId;
     console.warn(`[Plasma Harvest] ${prevLabel} ${reason || 'sem .m3u8'} — tentando ${nextLabel}...`);
@@ -1520,6 +1537,7 @@
       hls.loadSource(relayUrl);
       hls.attachMedia(video);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        srvStatBump(state.player.serverId, true);
         state.player.harvestWinnerId = state.player.serverId;
         console.log('[Plasma Harvest] Manifesto HLS carregado com sucesso:', rawStreamUrl);
         syncHlsTracksToState(hls);
@@ -1662,10 +1680,33 @@
     }
   }
 
+  const srvHealthCache = new Map(); // id -> {until, dead}
+  async function isServerUnhealthy(srvDef) {
+    if (!srvDef?.origin) return false;
+    const c = srvHealthCache.get(srvDef.id);
+    const now = Date.now();
+    if (c && c.until > now) return c.dead;
+    let dead = false;
+    try {
+      const host = String(srvDef.origin).replace(/^https?:\/\//, '').replace(/\/$/, '');
+      const r = await fetch(`/api/server-health?host=${encodeURIComponent(host)}`, { signal: AbortSignal.timeout(6000) });
+      const j = await r.json().catch(() => null);
+      dead = !j?.ok;
+    } catch { dead = true; }
+    srvHealthCache.set(srvDef.id, { until: now + 10 * 60000, dead });
+    return dead;
+  }
+
   async function startHarvestPlayback(embedUrl, { resetTried = true, statusNote = '' } = {}) {
     const kuhiSrv = EMBED_SERVERS.find((s3) => s3.id === state.player.serverId);
     if (kuhiSrv?.direct && Number(state.player.item?.anilistId) > 0) {
       return playKuhiDirect(kuhiSrv, statusNote);
+    }
+    // Preflight: servidor com DNS/site morto pula em ~2s em vez de 15s
+    const thisSrv = EMBED_SERVERS.find((s3) => s3.id === state.player.serverId);
+    if (thisSrv && !thisSrv.direct && await isServerUnhealthy(thisSrv)) {
+      console.warn(`[Plasma Harvest] ${thisSrv.label}: fora do ar (preflight) — pulando`);
+      return tryNextHarvestServer('fora do ar');
     }
     const cleanUrl = String(embedUrl || '').trim();
     if (!cleanUrl || !hasNativeHarvester()) {
@@ -1720,7 +1761,7 @@
     viewport.innerHTML = `
       <div class="harvest-overlay">
         <div class="harvest-spinner" aria-hidden="true"></div>
-        <strong>Colhendo stream em ${esc(srvLabel)} (${attemptNum}/${totalServers})...</strong>
+        <strong>Colhendo stream (${attemptNum}/${totalServers} servidores)...</strong>
         <p id="harvestStatusText">${esc(statusNote || 'Buscando link direto (.m3u8) sem anúncios.')} (<span id="harvestElapsedSec">0</span>s / ${maxSec}s)</p>
         <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
           <button type="button" id="btnHarvestNextNow" class="btn btn-glass btn-sm">Próximo servidor →</button>
@@ -1754,51 +1795,86 @@
       if (!state.player.open || !state.player.harvestActive || state.player.currentUrl !== cleanUrl) return;
       const entry = payload?.entry;
       if (entry?.url) {
+        // atribuição do vencedor pelo host do referer/m3u8 (melhor esforço)
+        const hostOf = (u) => { try { return String(u || '').replace(/^https?:\/\//, '').split('/')[0].toLowerCase(); } catch { return ''; } };
+        const eHosts = [hostOf(entry.referer), hostOf(entry.url)];
+        const winner = EMBED_SERVERS.find((s4) => eHosts.some((h) => h && (h === hostOf(s4.origin) || h.endsWith('.' + hostOf(s4.origin)))))
+          || EMBED_SERVERS.find((s4) => state.player.harvestTried.has(s4.id) && getServersForItem(state.player.item).some((x) => (x.id || x) === s4.id))
+          || null;
+        if (winner) {
+          state.player.serverId = winner.id;
+          srvStatBump(winner.id, true);
+        }
         playHarvestedM3u8(entry, cleanUrl);
       }
     };
 
     if (isElectron && window.plasmaBridge?.onStreamCaptured) {
       state.player.harvestUnsub = window.plasmaBridge.onStreamCaptured(onCaptured);
-      // Webview oculto (1280x720 fora da tela, mudo e sem cliques) carrega o embed para o SPA resolver o .m3u8
       const slot = $('playerHarvesterSlot');
       if (!slot) {
         stopHarvestSession({ clearSlot: true });
         toast('Player próprio indisponível para este servidor');
         return navigatePlayerToEmbed(cleanUrl);
       }
-      slot.innerHTML = '';
-      const wv = document.createElement('webview');
-      wv.id = 'playerHarvesterWebview';
-      wv.setAttribute('partition', 'persist:plasma-player');
-      wv.setAttribute('allowpopups', 'false');
-      wv.setAttribute('allowfullscreen', 'true');
-      wv.style.width = '1280px';
-      wv.style.height = '720px';
-      wv.addEventListener('dom-ready', () => {
-        try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
-      });
-      wv.addEventListener('did-fail-load', (e) => {
-        if (!state.player.harvestActive || e.errorCode === -3 || !e.isMainFrame) return;
-        tryNextHarvestServer('falhou ao carregar');
-      });
-      wv.addEventListener('did-stop-loading', () => {
-        try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
-        const tryAutoKick = () => {
-          if (!state.player.harvestActive || !wv.isConnected) return;
-          try {
-            const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : 0;
-            if (wcId) window.plasmaBridge.triggerAutoPlay(wcId, false).catch(() => {});
-          } catch {}
-        };
-        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 700));
-        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 2400));
-        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 5500));
-        state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 9000));
-      });
-      slot.appendChild(wv);
-      state.player.harvestWebviewEl = wv;
-      wv.setAttribute('src', cleanUrl);
+      // CORRIDA PARALELA (modelo Kuhi): até 3 servidores ao mesmo tempo; o primeiro
+      // stream válido vence (a captura é por sessão, o referer identifica o vencedor).
+      const ordered = orderedHarvestServers().filter((id) => !state.player.harvestTried.has(id));
+      const batch = ordered.slice(0, 3);
+      if (!batch.length) {
+        stopHarvestSession({ clearSlot: true });
+        toast('Player próprio indisponível nos servidores — abrindo player do servidor');
+        if (!state.currentProfile?.is_kids) toast('Dica: títulos assim costumam estar no 🧲 Torrent (com legendas inclusas)');
+        const fbUrl = buildEmbedUrl(state.player.serverId, state.player.item, state.player.season, state.player.episode);
+        return navigatePlayerToEmbed(fbUrl);
+      }
+      batch.forEach((id) => state.player.harvestTried.add(id));
+      // preflight de saúde em paralelo (cache 10min) — mortos saem antes de abrir webview
+      const defs = batch.map((id) => EMBED_SERVERS.find((s3) => s3.id === id)).filter(Boolean);
+      const health = await Promise.all(defs.map((d) => isServerUnhealthy(d)));
+      const alive = defs.filter((d, ix) => !health[ix]);
+      state.player.harvestRaceBatch = alive.map((d) => d.id);
+      if (!alive.length) {
+        return tryNextHarvestServer('fora do ar');
+      }
+      const batchLabel = alive.map((d) => d.label.replace(' Anime', '').replace(' (Original SUB)', '·SUB').replace(' (DUB)', '·DUB')).join(' + ');
+      const stText = $('harvestStatusText');
+      if (stText) stText.innerHTML = `Correndo ${alive.length} servidores em paralelo: <strong>${esc(batchLabel)}</strong> (<span id="harvestElapsedSec">0</span>s / ${maxSec}s)`;
+
+      for (const d of alive) {
+        const wv = document.createElement('webview');
+        wv.setAttribute('partition', 'persist:plasma-player');
+        wv.setAttribute('allowpopups', 'false');
+        wv.setAttribute('allowfullscreen', 'true');
+        wv.style.width = '1280px';
+        wv.style.height = '720px';
+        wv.dataset.srvId = d.id;
+        wv.addEventListener('dom-ready', () => {
+          try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
+        });
+        wv.addEventListener('did-fail-load', (e) => {
+          if (!state.player.harvestActive || e.errorCode === -3 || !e.isMainFrame) return;
+          try { wv.remove(); } catch {}
+          if (!slot.querySelector('webview')) tryNextHarvestServer('todos falharam ao carregar');
+        });
+        wv.addEventListener('did-stop-loading', () => {
+          try { if (typeof wv.setAudioMuted === 'function') wv.setAudioMuted(true); } catch {}
+          const tryAutoKick = () => {
+            if (!state.player.harvestActive || !wv.isConnected) return;
+            try {
+              const wcId = typeof wv.getWebContentsId === 'function' ? wv.getWebContentsId() : 0;
+              if (wcId) window.plasmaBridge.triggerAutoPlay(wcId, false).catch(() => {});
+            } catch {}
+          };
+          state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 700));
+          state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 2400));
+          state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 5500));
+          state.player.harvestAutoPlayTimers.push(setTimeout(tryAutoKick, 9000));
+        });
+        slot.appendChild(wv);
+        state.player.harvestWebviewEl = wv;
+        wv.setAttribute('src', buildEmbedUrl(d.id, state.player.item, state.player.season, state.player.episode));
+      }
     } else if (hasAndroidHarvester()) {
       androidStreamListeners.add(onCaptured);
       state.player.harvestUnsub = () => androidStreamListeners.delete(onCaptured);
@@ -1828,6 +1904,7 @@
           return;
         }
       } catch {}
+      (state.player.harvestRaceBatch || []).forEach((id) => srvStatBump(id, false));
       tryNextHarvestServer(`sem stream em ${maxSec}s`);
     }, HARVEST_TIMEOUT_MS);
   }
@@ -2598,7 +2675,22 @@
 
     const mx = state.player.langMatrix || {};
     const scanning = langScanActive();
+    // Só idiomas VERIFICADOS: declarados em algum manifesto da matriz + garantidos
+    // pelos servidores dedicados de anime disponíveis (SUB=japonês, DUB=inglês)
+    const verified = new Set();
+    const availIds = getServersForItem(state.player.item).map((s) => s.id || s);
+    const DEDICATED = { ja: ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'], en: ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'] };
+    for (const [code, ids] of Object.entries(DEDICATED)) {
+      if (ids.some((id) => availIds.includes(id))) verified.add(code);
+    }
     for (const lang of AUDIO_LANGUAGES) {
+      if (lang.code !== 'auto' && matrixLangsFor(lang.code).length) verified.add(lang.code);
+    }
+    const visibleLangs = AUDIO_LANGUAGES.filter((l) => l.code === 'auto' || verified.has(l.code));
+    if (scanning && visibleLangs.length <= 1) {
+      blocks.push('<div class="muted small" style="padding:6px 12px 2px;">🔍 verificando quais idiomas cada servidor tem…</div>');
+    }
+    for (const lang of visibleLangs) {
       const key = `preset:${lang.code}`;
       const active = state.player.activeAudioKey === key;
       const srvs = matrixLangsFor(lang.code).filter((id) => id !== state.player.serverId);
