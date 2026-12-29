@@ -77,6 +77,19 @@ db.exec(`
     FOREIGN KEY (profile_id) REFERENCES profiles(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS online_episode_progress (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id INTEGER NOT NULL,
+    tmdb_id INTEGER NOT NULL,
+    media_type TEXT NOT NULL DEFAULT 'movie',
+    season INTEGER DEFAULT 1,
+    episode INTEGER DEFAULT 1,
+    position_sec INTEGER DEFAULT 0,
+    duration_sec INTEGER DEFAULT 0,
+    updated_at TEXT DEFAULT (datetime('now')),
+    UNIQUE(profile_id, media_type, tmdb_id, season, episode)
+  );
+
   CREATE TABLE IF NOT EXISTS custom_repos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -2949,6 +2962,37 @@ async function handleApi(req, res, urlObj) {
       )
       .all(profileId);
     return sendJson(res, 200, rows);
+  }
+
+  if (pathname === '/api/online/progress' && method === 'GET') {
+    const rows = db
+      .prepare('SELECT tmdb_id AS tmdbId, media_type AS type, season, episode, position_sec AS positionSec, duration_sec AS durationSec, updated_at FROM online_episode_progress WHERE profile_id = ? ORDER BY updated_at DESC LIMIT 400')
+      .all(getProfileId(req));
+    return sendJson(res, 200, rows);
+  }
+
+  if (pathname === '/api/online/progress' && method === 'POST') {
+    const profileId = getProfileId(req);
+    const b = await readBody(req);
+    const tmdbId = Number(b.tmdbId || 0);
+    if (!tmdbId) return sendError(res, 400, 'tmdbId obrigatório.');
+    db.prepare(
+      `INSERT INTO online_episode_progress (profile_id, tmdb_id, media_type, season, episode, position_sec, duration_sec, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(profile_id, media_type, tmdb_id, season, episode) DO UPDATE SET
+         position_sec = excluded.position_sec,
+         duration_sec = excluded.duration_sec,
+         updated_at = datetime('now')`
+    ).run(
+      profileId,
+      tmdbId,
+      b.type === 'tv' ? 'tv' : 'movie',
+      Math.max(1, Number(b.season || 1)),
+      Math.max(1, Number(b.episode || 1)),
+      Math.max(0, Number(b.positionSec || 0)),
+      Math.max(0, Number(b.durationSec || 0))
+    );
+    return sendJson(res, 200, { ok: true });
   }
 
   if (pathname === '/api/online/history' && method === 'POST') {

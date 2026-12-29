@@ -806,27 +806,41 @@
       const it = state.player.item;
       if (!v || !it?.tmdbId || !v.duration || !isFinite(v.duration)) return;
       if (v.currentTime < 5 || v.currentTime > v.duration - 20) return;
+      const posBody = {
+        tmdbId: it.tmdbId,
+        type: it.type || 'movie',
+        season: state.player.season || 1,
+        episode: state.player.episode || 1,
+        positionSec: Math.floor(v.currentTime),
+        durationSec: Math.floor(v.duration),
+      };
+      // Progresso POR EPISÓDIO (tabela própria) + linha de título p/ Continuar Assistindo
+      api('/api/online/progress', { method: 'POST', body: posBody }).catch(() => {});
       api('/api/online/history', {
         method: 'POST',
-        body: {
-          ...it,
-          season: state.player.season,
-          episode: state.player.episode,
-          serverId: state.player.serverId,
-          positionSec: Math.floor(v.currentTime),
-          durationSec: Math.floor(v.duration),
-        },
-      }).then(() => {
-        const e2 = findHistoryEntry();
-        if (e2) { e2.positionSec = Math.floor(v.currentTime); e2.durationSec = Math.floor(v.duration); }
+        body: { ...it, season: state.player.season, episode: state.player.episode, serverId: state.player.serverId },
       }).catch(() => {});
     } catch {}
   }
   function attachProgressSaver(video) {
     try {
       let lastSave = 0;
-      const entry = findHistoryEntry();
-      let resumeSec = Number(entry?.positionSec || entry?.position_sec || 0);
+      let resumeSec = 0;
+      let resumeFetched = false;
+      const fetchResume = async () => {
+        if (resumeFetched) return;
+        resumeFetched = true;
+        try {
+          const it = state.player.item || {};
+          const rows = await api('/api/online/progress').catch(() => []);
+          const row = (Array.isArray(rows) ? rows : []).find((r2) => Number(r2.tmdbId) === Number(it.tmdbId)
+            && String(r2.type || 'movie') === String(it.type || 'movie')
+            && Number(r2.season || 1) === Number(state.player.season || 1)
+            && Number(r2.episode || 1) === Number(state.player.episode || 1));
+          resumeSec = Number(row?.positionSec || 0);
+        } catch { resumeSec = 0; }
+        tryResume();
+      };
       const tryResume = () => {
         if (state.player.resumeAppliedFor === state.player.currentUrl) return;
         if (resumeSec > 30 && video.duration && resumeSec < video.duration - 30) {
@@ -837,8 +851,8 @@
         }
         state.player.resumeAppliedFor = state.player.currentUrl;
       };
-      video.addEventListener('loadedmetadata', tryResume, { once: true });
-      video.addEventListener('play', tryResume, { once: true });
+      video.addEventListener('loadedmetadata', () => { fetchResume().then(tryResume); }, { once: true });
+      video.addEventListener('play', () => { fetchResume().then(tryResume); }, { once: true });
       video.addEventListener('timeupdate', () => {
         const now = Date.now();
         if (now - lastSave > 15000 && !video.paused && video.duration) {
@@ -2147,6 +2161,7 @@
       return true;
     } catch (e) {
       console.warn('[Plasma Kuhi] falhou:', e.message || e);
+      state.player.harvestTried.add(state.player.serverId);
       return tryNextHarvestServer(`Kuhi (${t}) sem stream`);
     }
   }
@@ -2300,7 +2315,15 @@
       }
       // CORRIDA PARALELA (modelo Kuhi): até 3 servidores ao mesmo tempo; o primeiro
       // stream válido vence (a captura é por sessão, o referer identifica o vencedor).
-      const ordered = orderedHarvestServers().filter((id) => !state.player.harvestTried.has(id));
+      const it0 = state.player.item;
+      const looksAnime = it0 && (it0.isAnime || it0.source === 'anilist' || ['ja', 'ko', 'zh'].includes(String(it0.originalLanguage || '').toLowerCase()));
+      if (looksAnime && !Number(it0.anilistId) && !state.player.aniReResolved) {
+        state.player.aniReResolved = true;
+        try { await resolveTmdbAnimeToAniList(it0); } catch {}
+      }
+      const ordered = orderedHarvestServers()
+        .filter((id) => !state.player.harvestTried.has(id))
+        .filter((id) => !(EMBED_SERVERS.find((s3) => s3.id === id) || {}).direct); // kuhi é fonte direta, não webview
       const batch = ordered.slice(0, 3);
       if (!batch.length) {
         stopHarvestSession({ clearSlot: true });
