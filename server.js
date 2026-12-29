@@ -2970,6 +2970,8 @@ async function handleApi(req, res, urlObj) {
          season = excluded.season,
          episode = excluded.episode,
          server_id = excluded.server_id,
+         position_sec = excluded.position_sec,
+         duration_sec = excluded.duration_sec,
          updated_at = datetime('now')`
     ).run(
       profileId,

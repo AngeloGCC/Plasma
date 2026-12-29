@@ -791,6 +791,94 @@
     } catch {}
   }
 
+  // ===== Progresso por episódio (salvar + retomar) =====
+  function findHistoryEntry() {
+    const it = state.player.item || {};
+    const list = Array.isArray(state.history) ? state.history : [];
+    return list.find((h2) => Number(h2.tmdb_id ?? h2.tmdbId) === Number(it.tmdbId)
+      && String(h2.media_type || h2.type || '') === String(it.type || 'movie')
+      && Number(h2.season || 1) === Number(state.player.season || 1)
+      && Number(h2.episode || 1) === Number(state.player.episode || 1))       || null;
+  }
+  function flushWatchProgress() {
+    try {
+      const v = state.player.nativeVideoEl;
+      const it = state.player.item;
+      if (!v || !it?.tmdbId || !v.duration || !isFinite(v.duration)) return;
+      if (v.currentTime < 5 || v.currentTime > v.duration - 20) return;
+      api('/api/online/history', {
+        method: 'POST',
+        body: {
+          ...it,
+          season: state.player.season,
+          episode: state.player.episode,
+          serverId: state.player.serverId,
+          positionSec: Math.floor(v.currentTime),
+          durationSec: Math.floor(v.duration),
+        },
+      }).then(() => {
+        const e2 = findHistoryEntry();
+        if (e2) { e2.positionSec = Math.floor(v.currentTime); e2.durationSec = Math.floor(v.duration); }
+      }).catch(() => {});
+    } catch {}
+  }
+  function attachProgressSaver(video) {
+    try {
+      let lastSave = 0;
+      const entry = findHistoryEntry();
+      let resumeSec = Number(entry?.positionSec || entry?.position_sec || 0);
+      const tryResume = () => {
+        if (state.player.resumeAppliedFor === state.player.currentUrl) return;
+        if (resumeSec > 30 && video.duration && resumeSec < video.duration - 30) {
+          video.currentTime = resumeSec;
+          const mm = String(Math.floor(resumeSec / 60)).padStart(2, '0');
+          const ss = String(Math.floor(resumeSec % 60)).padStart(2, '0');
+          toast(`Retomando de ${mm}:${ss}`, 'success');
+        }
+        state.player.resumeAppliedFor = state.player.currentUrl;
+      };
+      video.addEventListener('loadedmetadata', tryResume, { once: true });
+      video.addEventListener('play', tryResume, { once: true });
+      video.addEventListener('timeupdate', () => {
+        const now = Date.now();
+        if (now - lastSave > 15000 && !video.paused && video.duration) {
+          lastSave = now;
+          flushWatchProgress();
+        }
+      });
+      video.addEventListener('pause', () => { if (video.currentTime > 5) flushWatchProgress(); });
+    } catch {}
+  }
+
+  // ===== Estilo de legendas aplicado ao vídeo (antes só existia no preview) =====
+  function hexToRgb(hex) {
+    const m = String(hex || '').replace('#', '');
+    const v = m.length === 3 ? m.split('').map((x) => x + x).join('') : m;
+    const n = parseInt(v.slice(0, 6), 16);
+    return isNaN(n) ? { r: 255, g: 255, b: 255 } : { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+  }
+  function applySubStyleCSS() {
+    try {
+      const st = state.prefs?.subStyle || {};
+      const c = hexToRgb(st.color || '#ffffff');
+      const bg = hexToRgb(st.bgColor || '#000000');
+      const fs = Math.round(Number(st.fontSize || 1.05) * 100);
+      const css = `video::cue {
+        font-size: ${fs}%;
+        font-family: ${st.fontFamily || 'Inter, -apple-system, sans-serif'};
+        color: rgba(${c.r}, ${c.g}, ${c.b}, ${Number(st.textOpacity ?? 1)});
+        background: rgba(${bg.r}, ${bg.g}, ${bg.b}, ${Number(st.bgOpacity ?? 0.72)});
+      }`;
+      let el = document.getElementById('plasmaSubStyleCue');
+      if (!el) {
+        el = document.createElement('style');
+        el.id = 'plasmaSubStyleCue';
+        document.head.appendChild(el);
+      }
+      el.textContent = css;
+    } catch {}
+  }
+
   function clearPlayerTimers() {
     state.player.autoPlayTimers.forEach((t) => clearTimeout(t));
     state.player.autoPlayTimers = [];
@@ -1834,6 +1922,7 @@
           }
         }
 
+        attachProgressSaver(video);
         video.play().catch(() => {});
         if (state.player.activeSubVtt) {
           applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang);
@@ -2433,6 +2522,7 @@
 
     viewport.appendChild(video);
     state.player.nativeVideoEl = video;
+    attachProgressSaver(video);
     attachVideoDiagnostics(video, (msg) => toast(`Vídeo não reproduzível (${msg})`, 'error'), 'vídeo');
     bindCustomPlayerBar(video, streamUrl, /\.m3u8(\?|$)/i.test(streamUrl));
     renderCustomQualityMenu(null, video);
@@ -4112,6 +4202,7 @@
 
     list.querySelectorAll('[data-ep-pick]').forEach((btn) => {
       btn.onclick = () => {
+        try { flushWatchProgress(); } catch {}
         const epNum = Number(btn.dataset.epPick);
         state.player.episode = epNum;
         state.player.triedServers = new Set([state.player.serverId]);
@@ -4350,6 +4441,7 @@
         playCurrent();
       };
       $('onlineNextEpBtn').onclick = () => {
+        try { flushWatchProgress(); } catch {}
         state.player.episode += 1;
         $('onlineEpisodeNum').value = String(state.player.episode);
         renderEpisodesDrawer();
@@ -4502,6 +4594,7 @@
   }
 
   function closePlayer() {
+    try { flushWatchProgress(); } catch {}
     cancelLangScan();
     if (!state.player.open) return;
     closeAllTrackPopovers();
@@ -5810,6 +5903,7 @@
     if (prefs?.subStyle) state.prefs.subStyle = { ...state.prefs.subStyle, ...prefs.subStyle };
     if (typeof prefs?.autoNextEp === 'boolean') state.prefs.autoNextEp = prefs.autoNextEp;
     updateSubPreviewUI();
+    applySubStyleCSS();
     await renderCurrentView();
   }
 
@@ -6232,6 +6326,7 @@
         bgOpacity: Number($('subBgOpRange').value ?? 0.72),
       };
       updateSubPreviewUI();
+      applySubStyleCSS();
     };
     ['subSizeRange', 'subFontSelect', 'subColorInput', 'subTextOpRange', 'subBgColorInput', 'subBgOpRange'].forEach((id) => {
       $(id).addEventListener('input', syncSubStyleFromInputs);
