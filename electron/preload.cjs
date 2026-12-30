@@ -8,8 +8,12 @@ contextBridge.exposeInMainWorld('plasmaBridge', {
   setAdblockEnabled: (enabled) => ipcRenderer.invoke('plasma:adblock-toggle', Boolean(enabled)),
   setRedirectLock: (locked, allowedHost = '') =>
     ipcRenderer.invoke('plasma:redirect-lock', { locked: Boolean(locked), allowedHost: String(allowedHost || '') }),
-  allowNavigation: (url, lockToHost = false) =>
-    ipcRenderer.invoke('plasma:allow-navigation', { url: String(url || ''), lockToHost: Boolean(lockToHost) }),
+  allowNavigation: (url, lockToHost = false, extraHosts = []) =>
+    ipcRenderer.invoke('plasma:allow-navigation', {
+      url: String(url || ''),
+      lockToHost: Boolean(lockToHost),
+      extraHosts: Array.isArray(extraHosts) ? extraHosts.map(String) : [],
+    }),
   resetAdblockCount: () => ipcRenderer.invoke('plasma:adblock-reset-count'),
   openPlayerWindow: (url, title = 'Plasma Player') =>
     ipcRenderer.invoke('window:open-player', { url: String(url || ''), title: String(title || 'Plasma Player') }),
@@ -57,7 +61,6 @@ contextBridge.exposeInMainWorld('plasmaBridge', {
     return () => ipcRenderer.removeListener('plasma:adblock-event', handler);
   },
   getCapturedStreams: () => ipcRenderer.invoke('player:get-captured-streams'),
-  triggerAutoPlay: (wcId, force) => ipcRenderer.invoke('player:auto-play', wcId, force),
   clearCapturedStreams: () => ipcRenderer.invoke('player:clear-captured-streams'),
   onStreamCaptured: (callback) => {
     if (typeof callback !== 'function') return () => {};

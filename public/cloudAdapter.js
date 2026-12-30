@@ -2147,6 +2147,183 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       return { person: { id: p.id, name: p.name, department: p.known_for_department || '', biography: p.biography || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w300${p.profile_path}` : '' }, results };
     }
 
+    const ARCHIVE_JUNK_RE = /\b(trailer|teaser|preview|promo|review|reaction|podcast|soundtrack|ost|gameplay|speedrun|walkthrough|playthrough|let'?s play|making of|behind the scenes|interview|commercial|tv spot|audiobook|audio book|radio drama|radio show|music video|karaoke|unboxing|lecture|sermon|homily|book report|stock video|stock footage)\b/i;
+    const arNorm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/['’`´]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const arStripArt = (s) => String(s || '').replace(/^(the|a|an|o|os|as|um|uma|le|la|les|el|il|der|die|das)\s+/i, '').trim();
+    const arCleanTitle = (s) => String(s || '').replace(/\s*\(\s*(?:18|19|20)\d{2}[^)]*\)/g, ' ').replace(/\s*\[[^\]]*\]/g, ' ').replace(/\s*\|\s*.*$/g, ' ').replace(/\b(1080p|720p|480p|bluray|blu-ray|dvdrip|webrip|web-dl|full movie|hd|remastered|restored|eng|english|subtitled|subtitles|documentary|cliffhanger serial|serial)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const arDurSec = (val) => {
+      const s = String(val || '').trim();
+      if (!s) return 0;
+      if (/^\d+(?:\.\d+)?$/.test(s)) return Number(s) || 0;
+      const p = s.split(':').map(Number);
+      if (p.some((n) => !Number.isFinite(n))) return 0;
+      return p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p.length === 2 ? p[0] * 60 + p[1] : 0;
+    };
+    const arYears = (txt) => [...new Set([...String(txt || '').matchAll(/\b(189\d|19\d{2}|20[0-2]\d)\b/g)].map((m) => Number(m[1])))];
+    const arExtractFiles = (id, files) => {
+      const list = Array.isArray(files) ? files : [];
+      const rawVids = list.filter((f) => {
+        const name = String(f.name || '');
+        if (!/\.(mp4|m4v|webm|ogv)$/i.test(name) || /(_thumb|sample)/i.test(name)) return false;
+        if (/\.ia\.mp4$/i.test(name) && list.some((x) => x.name && x.name.toLowerCase() === name.toLowerCase().replace(/\.ia\.mp4$/i, '.mp4'))) return false;
+        return true;
+      });
+      const mp4Bases = new Set(rawVids.filter((f) => /\.mp4$/i.test(f.name || '')).map((f) => String(f.name).replace(/\.mp4$/i, '').toLowerCase()));
+      const dedup = rawVids.filter((f) => {
+        const name = String(f.name || '');
+        if (/\.mp4$/i.test(name)) return true;
+        return !mp4Bases.has(name.replace(/\.[^.]+$/, '').toLowerCase());
+      });
+      const videos = dedup
+        .map((f) => {
+          const name = String(f.name);
+          const ext = (name.match(/\.[^.]+$/) || [''])[0].toLowerCase();
+          return {
+            name: name.replace(/\.[^.]+$/, '').replace(/_/g, ' '),
+            fileName: name,
+            size: Number(f.size || 0),
+            length: String(f.length || ''),
+            durationSec: arDurSec(f.length),
+            ext,
+            url: `https://archive.org/download/${encodeURIComponent(id)}/${name.split('/').map(encodeURIComponent).join('/')}`,
+          };
+        })
+        .sort((a, b) => {
+          const d = (b.ext === '.mp4' ? 1 : 0) - (a.ext === '.mp4' ? 1 : 0);
+          if (d !== 0 && dedup.length < 15) return d;
+          return a.fileName.localeCompare(b.fileName, undefined, { numeric: true });
+        });
+      const subtitles = list
+        .filter((f) => /\.(srt|vtt)$/i.test(String(f.name || '')))
+        .map((f) => ({
+          label: String(f.name).split('/').pop(),
+          url: `https://archive.org/download/${encodeURIComponent(id)}/${String(f.name).split('/').map(encodeURIComponent).join('/')}`,
+        }));
+      return { videos, subtitles, totalDurationSec: videos.reduce((s, v) => s + (v.durationSec || 0), 0) };
+    };
+
+    if (pathname === '/api/archive/match' && method === 'GET') {
+      const title = String(u.searchParams.get('title') || '').trim();
+      const originalTitle = String(u.searchParams.get('originalTitle') || '').trim();
+      const year = String(u.searchParams.get('year') || '').trim();
+      const runtime = Number(u.searchParams.get('runtime') || 0);
+      const rawTargets = [];
+      const pushT = (t) => {
+        const clean = String(t || '').replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim();
+        if (clean && !rawTargets.some((x) => x.toLowerCase() === clean.toLowerCase())) rawTargets.push(clean);
+      };
+      pushT(originalTitle);
+      pushT(title);
+      const targetYear = /^\d{4}/.test(year) ? Number(year.slice(0, 4)) : 0;
+      const SEQUEL_SUB_RE = /\b(part|parte|chapter|cap[ií]tulo|vol|volume|episode|epis[oó]dio|book|livro|\d+|ii|iii|iv|v|vi|returns|reloaded|revolutions|resurrection|forever|begins|rises|revenge|awakens|strikes)\b/i;
+      for (const b of [...rawTargets]) {
+        const noArt = b.replace(/^(the|a|an)\s+/i, '').trim();
+        if (noArt && noArt.length >= 3) pushT(noArt);
+        if (b.includes(':')) {
+          const [hd, tl] = b.split(/:(.*)/s).map((s) => String(s || '').trim());
+          if (hd.length >= 5 && (!targetYear || targetYear <= 1985) && !SEQUEL_SUB_RE.test(tl)) pushT(hd);
+        }
+      }
+      if (!rawTargets.length || rawTargets.some((t) => isAdultText(t))) return { best: null, candidates: [] };
+      const normTargets = [...new Set(rawTargets.map(arNorm).filter(Boolean))];
+      const strippedTargets = [...new Set(normTargets.map(arStripArt).filter(Boolean))];
+      const baseParts = [
+        'mediatype:(movies)',
+        'NOT collection:(adult* OR erotica* OR xxx* OR porn* OR nsfw* OR stag_films)',
+        'NOT subject:(porn* OR erotica OR xxx OR nsfw OR hentai)',
+      ];
+      const titleClause = `(${rawTargets.slice(0, 4).map((t) => `title:("${t.replace(/"/g, ' ')}")`).join(' OR ')})`;
+      const runQ = async (extra, rows = 16) => {
+        try {
+          const r = await fetch(`https://archive.org/advancedsearch.php?q=${encodeURIComponent([...baseParts, ...extra].join(' AND '))}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=description&fl[]=downloads&sort[]=downloads+desc&rows=${rows}&page=1&output=json`);
+          const j = await r.json();
+          return Array.isArray(j.response?.docs) ? j.response.docs : [];
+        } catch { return []; }
+      };
+      const docMap = new Map();
+      const addDocs = (arr) => { for (const d of arr || []) if (d?.identifier && !docMap.has(d.identifier)) docMap.set(d.identifier, d); };
+      if (targetYear > 0) addDocs(await runQ([titleClause, `(year:[${targetYear - 1} TO ${targetYear + 1}] OR title:(${targetYear}) OR description:(${targetYear}))`], 16));
+      if (docMap.size < 4) addDocs(await runQ([titleClause], 16));
+      if (docMap.size < 2) {
+        const noApos = [...new Set(rawTargets.map((t) => t.replace(/['’]/g, '')).filter((t) => t.length >= 3))].slice(0, 3);
+        if (noApos.length) {
+          const altClause = `(${noApos.map((t) => `title:("${t.replace(/"/g, ' ')}")`).join(' OR ')})`;
+          if (targetYear > 0) addDocs(await runQ([altClause, `(year:[${targetYear - 1} TO ${targetYear + 1}] OR title:(${targetYear}) OR description:(${targetYear}))`], 12));
+          if (docMap.size < 2) addDocs(await runQ([altClause], 12));
+        }
+      }
+      const scored = [];
+      for (const d of docMap.values()) {
+        const id = String(d.identifier || '');
+        const docTitle = Array.isArray(d.title) ? d.title.join(' ') : String(d.title || id);
+        const cleanDesc = (Array.isArray(d.description) ? d.description.join(' ') : String(d.description || '')).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        if (isAdultText(`${docTitle} ${cleanDesc}`) || ARCHIVE_JUNK_RE.test(`${docTitle} ${id}`)) continue;
+        const normFull = arNorm(docTitle);
+        const normClean = arNorm(arCleanTitle(docTitle));
+        const stripFull = arStripArt(normFull);
+        const stripClean = arStripArt(normClean);
+        let titleScore = 0;
+        let exactTitle = false;
+        for (const nt of normTargets) {
+          const st = arStripArt(nt);
+          if (!st) continue;
+          if (normClean === nt || normFull === nt || stripClean === st || stripFull === st) { titleScore = Math.max(titleScore, 65); exactTitle = true; }
+          else if (st.length >= 4 && (` ${normFull} `.includes(` ${st} `) || ` ${normClean} `.includes(` ${st} `))) {
+            const extraLen = Math.max(0, normClean.length - st.length);
+            titleScore = Math.max(titleScore, extraLen <= 28 ? 48 : extraLen <= 60 ? 34 : 20);
+          } else {
+            const tw = st.split(' ').filter((w) => w.length >= 2);
+            const dw = new Set(stripFull.split(' ').filter(Boolean));
+            if (tw.length >= 2 && tw.filter((w) => dw.has(w)).length / tw.length >= 0.85) titleScore = Math.max(titleScore, 36);
+          }
+        }
+        if (titleScore < 30) continue;
+        if (Math.min(...strippedTargets.map((s) => s.length)) <= 2 && !exactTitle && titleScore < 48) continue;
+        const docYearNum = /^\d{4}/.test(String(d.year || '')) ? Number(String(d.year).slice(0, 4)) : 0;
+        const titleYrs = arYears(`${docTitle} ${id.replace(/[_-]+/g, ' ')}`);
+        const strongYrs = [...new Set([...(docYearNum ? [docYearNum] : []), ...titleYrs])];
+        const descYrs = arYears(cleanDesc.slice(0, 600));
+        let yearScore = 0;
+        let yearMatched = false;
+        if (targetYear > 0) {
+          if (titleYrs.length > 0 && !titleYrs.some((y) => Math.abs(y - targetYear) <= 1)) continue;
+          if (strongYrs.some((y) => Math.abs(y - targetYear) <= 1)) { yearScore = 45; yearMatched = true; }
+          else if (descYrs.some((y) => Math.abs(y - targetYear) <= 1)) { yearScore = 22; yearMatched = true; }
+          else if (strongYrs.length > 0) continue;
+        }
+        if (targetYear > 1985 && !yearMatched) continue;
+        scored.push({
+          identifier: id, title: docTitle, year: docYearNum ? String(docYearNum) : (titleYrs[0] ? String(titleYrs[0]) : ''),
+          creator: Array.isArray(d.creator) ? d.creator.join(', ') : String(d.creator || ''),
+          overview: cleanDesc.slice(0, 600),
+          poster: `https://archive.org/services/img/${encodeURIComponent(id)}`,
+          embedUrl: `https://archive.org/embed/${encodeURIComponent(id)}`,
+          pageUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+          downloads: Number(d.downloads || 0),
+          preScore: titleScore + yearScore + Math.min(10, Math.log10((Number(d.downloads) || 0) + 1) * 2.2),
+          exactTitle, yearMatched,
+        });
+      }
+      scored.sort((a, b) => b.preScore - a.preScore);
+      const minDurSec = targetYear > 0 && targetYear < 1930 ? 300 : 1500;
+      const expectedSec = runtime > 0 ? runtime * 60 : 0;
+      const verified = (await Promise.all(scored.slice(0, 5).map(async (cand) => {
+        try {
+          const meta = await (await fetch(`https://archive.org/metadata/${encodeURIComponent(cand.identifier)}`)).json();
+          const { videos, subtitles, totalDurationSec } = arExtractFiles(cand.identifier, meta.files);
+          if (!videos.length) return null;
+          if (totalDurationSec > 0 && totalDurationSec < minDurSec) return null;
+          const totalBytes = videos.reduce((s, v) => s + (v.size || 0), 0);
+          if (totalBytes > 0 && totalBytes < 15 * 1024 * 1024 && totalDurationSec < minDurSec) return null;
+          let bonus = (videos.some((v) => v.ext === '.mp4') ? 8 : 0) + (totalDurationSec >= 2700 ? 14 : 0) + (videos.length === 1 ? 4 : 0);
+          if (expectedSec > 0 && totalDurationSec > 0 && totalDurationSec / expectedSec >= 0.65 && totalDurationSec / expectedSec <= 1.4) bonus += 14;
+          return { ...cand, source: 'archive', videos, subtitles, totalDurationSec: Math.round(totalDurationSec), score: Math.round(cand.preScore + bonus) };
+        } catch { return null; }
+      }))).filter(Boolean).sort((a, b) => b.score - a.score);
+      const minBest = targetYear > 1985 ? 90 : 75;
+      return { best: verified.length && verified[0].score >= minBest ? verified[0] : null, candidates: verified };
+    }
+
     if (pathname === '/api/archive/search' && method === 'GET') {
       const q = String(u.searchParams.get('q') || '').trim();
       const col = String(u.searchParams.get('collection') || '').trim();
@@ -2158,19 +2335,44 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
         'NOT subject:(porn* OR erotica OR xxx OR nsfw OR hentai)',
       ];
       if (col) parts.push(`collection:(${col})`);
-      if (q) parts.push(`(title:(${q.replace(/["()]/g, ' ')}) OR description:(${q.replace(/["()]/g, ' ')}))`);
-      const res = await fetch(`https://archive.org/advancedsearch.php?q=${encodeURIComponent(parts.join(' AND '))}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=description&sort[]=downloads+desc&rows=24&page=${page}&output=json`);
+      if (q) {
+        const cleanQ = q.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim();
+        const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'at', 'to', 'for', 'and', 'or', 'de', 'do', 'da', 'dos', 'das', 'o', 'os', 'as', 'e', 'em', 'um', 'uma']);
+        const sigTokens = cleanQ.split(' ').filter((w) => w.length >= 2 && !STOP.has(w.toLowerCase()));
+        const tokenExpr = sigTokens.length ? sigTokens.join(' AND ') : cleanQ;
+        if (cleanQ) parts.push(`(title:("${cleanQ}")^20 OR title:(${tokenExpr})^6 OR creator:("${cleanQ}")^3 OR description:("${cleanQ}"))`);
+      }
+      const sortParam = q ? '' : '&sort[]=downloads+desc';
+      const res = await fetch(`https://archive.org/advancedsearch.php?q=${encodeURIComponent(parts.join(' AND '))}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=description&fl[]=downloads${sortParam}&rows=24&page=${page}&output=json`);
       const data = await res.json();
+      const normQ = arNorm(q);
+      const stripQ = arStripArt(normQ);
+      const results = (data.response?.docs || [])
+        .map((d) => ({
+          source: 'archive', identifier: d.identifier, title: String(d.title || d.identifier), year: String(d.year || '').slice(0, 4),
+          creator: Array.isArray(d.creator) ? d.creator.join(', ') : String(d.creator || ''),
+          overview: (Array.isArray(d.description) ? d.description.join(' ') : String(d.description || '')).replace(/<[^>]+>/g, ' ').slice(0, 500),
+          poster: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+          pageUrl: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
+          downloads: Number(d.downloads || 0),
+        }))
+        .filter((it) => !isAdultText(`${it.title} ${it.overview}`));
+      if (stripQ) {
+        results.sort((a, b) => {
+          const rankOf = (it) => {
+            const nt = arNorm(it.title);
+            const st = arStripArt(nt);
+            let sc = Math.min(8, Math.log10((it.downloads || 0) + 1) * 1.8);
+            if (st === stripQ || nt === normQ) sc += 50;
+            else if (nt.includes(stripQ)) sc += 30;
+            if (ARCHIVE_JUNK_RE.test(it.title)) sc -= 25;
+            return sc;
+          };
+          return rankOf(b) - rankOf(a);
+        });
+      }
       return {
-        results: (data.response?.docs || [])
-          .map((d) => ({
-            source: 'archive', identifier: d.identifier, title: String(d.title || d.identifier), year: String(d.year || '').slice(0, 4),
-            creator: Array.isArray(d.creator) ? d.creator.join(', ') : String(d.creator || ''),
-            overview: (Array.isArray(d.description) ? d.description.join(' ') : String(d.description || '')).replace(/<[^>]+>/g, ' ').slice(0, 500),
-            poster: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
-            pageUrl: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
-          }))
-          .filter((it) => !isAdultText(`${it.title} ${it.overview}`)),
+        results,
         page,
         totalResults: Number(data.response?.numFound || 0),
       };
@@ -2181,13 +2383,7 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       const m = id.match(/archive\.org\/(?:details|embed|download)\/([^/?#]+)/i);
       if (m) id = decodeURIComponent(m[1]);
       const meta = await (await fetch(`https://archive.org/metadata/${encodeURIComponent(id)}`)).json();
-      const files = meta.files || [];
-      const videos = files
-        .filter((f) => /\.(mp4|m4v|webm|ogv)$/i.test(f.name || ''))
-        .map((f) => ({
-          name: f.name.replace(/\.[^.]+$/, '').replace(/_/g, ' '),
-          url: `https://archive.org/download/${encodeURIComponent(id)}/${f.name.split('/').map(encodeURIComponent).join('/')}`,
-        }));
+      const { videos, subtitles, totalDurationSec } = arExtractFiles(id, meta.files);
       return {
         identifier: id,
         title: Array.isArray(meta.metadata?.title) ? meta.metadata.title[0] : meta.metadata?.title || id,
@@ -2195,8 +2391,9 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
         overview: String(meta.metadata?.description || '').replace(/<[^>]+>/g, ' '),
         poster: `https://archive.org/services/img/${encodeURIComponent(id)}`,
         embedUrl: `https://archive.org/embed/${encodeURIComponent(id)}`,
+        totalDurationSec: Math.round(totalDurationSec),
         videos,
-        subtitles: [],
+        subtitles,
       };
     }
 

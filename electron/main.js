@@ -61,7 +61,7 @@ function recordCapturedStream(details, sourceEvent = 'onResponseStarted') {
     }
 
     const isM3u8 = /\.m3u8(\?|$|#)/i.test(rawUrl) || rawUrl.toLowerCase().includes('.m3u8') || /mpegurl/i.test(contentType);
-    const isVideoFile = rType === 'media' && /\.(mp4|webm)(\?|$|#)/i.test(rawUrl);
+    const isVideoFile = rType === 'media' && (/\.(mp4|webm|m4v)(\?|$|#)/i.test(rawUrl) || /^video\/(mp4|webm|x-matroska)/i.test(contentType));
     if (!isM3u8 && !isVideoFile) return;
 
     const status = Number(details?.statusCode || 200);
@@ -136,6 +136,7 @@ const adblockState = {
   blockedRedirects: 0,
   redirectLock: true,
   allowedHost: '',
+  allowedHosts: new Set(),
   pendingAllowedUrl: '',
   pendingAllowedUntil: 0,
   engine: 'uBlock + Escudo Anti-Pornô (HaGeZi NSFW + Family DNS)',
@@ -206,12 +207,13 @@ function shouldBlockNavigation(targetUrl, currentUrl = '') {
   }
 
   // Com trava anti-redirect ligada, impede que o player redirecione o topo para outro domínio
-  if (adblockState.redirectLock && adblockState.allowedHost) {
+  if (adblockState.redirectLock && (adblockState.allowedHost || adblockState.allowedHosts.size > 0)) {
     const targetHost = parseHostname(targetUrl);
     const allowedRoot = getRootDomain(adblockState.allowedHost);
     const currentRoot = getRootDomain(parseHostname(currentUrl));
     const targetRoot = getRootDomain(targetHost);
-    if (targetRoot && targetRoot !== allowedRoot && targetRoot !== currentRoot) {
+    const inAllowedSet = targetRoot && (adblockState.allowedHosts.has(targetHost) || adblockState.allowedHosts.has(targetRoot));
+    if (targetRoot && !inAllowedSet && targetRoot !== allowedRoot && targetRoot !== currentRoot) {
       return true;
     }
   }
@@ -447,13 +449,28 @@ ipcMain.handle('plasma:redirect-lock', (_event, { locked, allowedHost } = {}) =>
   return getAdblockSnapshot();
 });
 
-ipcMain.handle('plasma:allow-navigation', (_event, { url, lockToHost } = {}) => {
+ipcMain.handle('plasma:allow-navigation', (_event, { url, lockToHost, extraHosts } = {}) => {
   const target = String(url || '');
   const host = parseHostname(target);
   adblockState.pendingAllowedUrl = target;
   adblockState.pendingAllowedUntil = Date.now() + 6000;
   adblockState.redirectLock = Boolean(lockToHost);
-  if (host) adblockState.allowedHost = host;
+  adblockState.allowedHosts.clear();
+  if (host) {
+    adblockState.allowedHost = host;
+    adblockState.allowedHosts.add(host);
+    const root = getRootDomain(host);
+    if (root) adblockState.allowedHosts.add(root);
+  }
+  if (Array.isArray(extraHosts)) {
+    for (const raw of extraHosts) {
+      const h = /^https?:\/\//i.test(raw) ? parseHostname(raw) : String(raw || '').toLowerCase().trim();
+      if (!h) continue;
+      adblockState.allowedHosts.add(h);
+      const r = getRootDomain(h);
+      if (r) adblockState.allowedHosts.add(r);
+    }
+  }
   return getAdblockSnapshot();
 });
 
@@ -982,7 +999,7 @@ ipcMain.handle('plasma:player-autoplay', async (_event, { webContentsId, allowCe
   let clicked = false;
   for (const f of frames) {
     try {
-      const res = await f.executeJavaScript(autoPlayScript);
+      const res = await f.executeJavaScript(autoPlayScript, true);
       if (res?.playing) {
         try { wc.focus(); } catch {}
         return { started: true, playing: true };
@@ -1079,7 +1096,7 @@ ipcMain.handle('plasma:player-check-health', async (_event, { webContentsId } = 
       const isError =
         !hasVideo &&
         !hasSplash &&
-        /(media unavailable|video not found|file not found|no sources found|404 not found|this media is unavailable|could not be loaded|failed to load|error code:)/i.test(title + ' ' + bodyText);
+        /(media unavailable|media not found|video not found|file not found|no sources found|no streams found|couldn't find this content|could not find|404 not found|status code 404|this media is unavailable|video is unavailable|content unavailable|could not be loaded|failed to load|error code:)/i.test(title + ' ' + bodyText);
 
       return { hasVideo, videoReady, hasSplash, isChallenge, isError };
     } catch {

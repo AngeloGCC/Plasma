@@ -156,14 +156,6 @@
       },
     },
     {
-      id: 'vidora',
-      label: 'Vidora',
-      origin: 'https://vidora.su/',
-      movie: (id) => `https://vidora.su/movie/${id}`,
-      tv: (id, s, e) => `https://vidora.su/tv/${id}/${s}/${e}`,
-    },
-    
-    {
       id: 'multiembed',
       label: 'MultiEmbed',
       origin: 'https://multiembed.mov/',
@@ -191,15 +183,16 @@
     }
   }
 
-  async function pickBestReachableServer(preferredId = 'vidsrc') {
+  async function pickBestReachableServer(preferredId = 'vidsrc', item = state.player.item) {
+    const pool = getServersForItem(item).filter((s) => !s.direct);
     const order = [
-      ...EMBED_SERVERS.filter((s) => s.id === preferredId),
-      ...EMBED_SERVERS.filter((s) => s.id !== preferredId),
+      ...pool.filter((s) => s.id === preferredId),
+      ...pool.filter((s) => s.id !== preferredId),
     ];
     for (const srv of order) {
       if (await isServerReachable(srv)) return srv.id;
     }
-    return preferredId;
+    return order[0]?.id || preferredId;
   }
 
   const HOME_ROWS = [
@@ -460,6 +453,12 @@
       langScan: null,
       autoAudioTriedForKey: '',
       hlsInstance: null,
+      archiveMatchKey: '',
+      archiveMatchPromise: null,
+      archiveMatchData: null,
+      archiveMeta: null,
+      archiveCandidates: [],
+      archiveFallbackTried: false,
     },
   };
 
@@ -1232,7 +1231,7 @@
     pv.muted = true;
     pv.playsInline = true;
     pv.preload = 'metadata';
-    pv.crossOrigin = 'anonymous';
+    if (isSameOriginOrLocalUrl(sourceUrl)) pv.crossOrigin = 'anonymous';
     pv.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:160px;height:90px;opacity:0;pointer-events:none;';
     document.body.appendChild(pv);
     scrubPreview.videoEl = pv;
@@ -1421,7 +1420,18 @@
   }
 
   const HARVEST_TIMEOUT_MS = 18000;
-  const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'vidrock', 'vidnest', 'vidora', 'multiembed'];
+  const HARVEST_PRIORITY = ['vidfast', 'vidlink', 'vidsrc', 'vidsrcsu', 'vidrock', 'vidnest', 'mapple', 'multiembed'];
+
+  function isSameOriginOrLocalUrl(rawUrl) {
+    const s = String(rawUrl || '').trim();
+    if (!s || s.startsWith('/') || s.startsWith('blob:') || s.startsWith('data:')) return true;
+    try {
+      const u = new URL(s, location.href);
+      return u.origin === location.origin || u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+    } catch {
+      return false;
+    }
+  }
 
   const AUDIO_LANG_ALIASES = {
     'pt-br': ['pt-br', 'pt_br', 'ptbr', 'ptb', 'pob', 'br', 'brazil', 'brasil', 'portugues', 'portuguese', 'dub', 'dublado', 'pt'],
@@ -1998,20 +2008,29 @@
     }
     if (!state.player.open || !state.player.harvestMode || !state.player.item?.tmdbId) return false;
     state.player.harvestTried.add(state.player.serverId);
+
+    // Clássicos (<= 1985): se o 1º lote de embeds falhou e já temos correspondência verificada no Internet Archive,
+    // reproduz imediatamente o MP4 direto sem esperar mais ~36s de timeouts em servidores sem o título.
+    const it = state.player.item;
+    const yr = Number(String(it?.year || '').slice(0, 4));
+    if (
+      it?.type === 'movie' &&
+      yr > 0 &&
+      yr <= 1985 &&
+      !state.player.archiveFallbackTried &&
+      state.player.archiveMatchData?.best?.videos?.length
+    ) {
+      playTmdbItemFromArchive(state.player.archiveMatchData.best, state.player.archiveMatchData.candidates || [], {
+        auto: true,
+      });
+      return true;
+    }
+
     const nextId = pickNextHarvestServerId();
     if (!nextId) {
       stopHarvestSession({ clearSlot: true });
       destroyHlsInstance();
-      toast('Player próprio indisponível nos servidores — abrindo player do servidor');
-      if (!state.currentProfile?.is_kids) toast('Dica: títulos assim costumam estar no 🧲 Torrent (com legendas inclusas)');
-      const curDef = EMBED_SERVERS.find((s) => s.id === state.player.serverId);
-      const fbId = curDef?.direct ? pickHttpEmbedFallbackId(state.player.item) : state.player.serverId;
-      if (fbId !== state.player.serverId) {
-        state.player.serverId = fbId;
-        paintPlayerServers(cachedExtraRepos);
-      }
-      const fallbackUrl = buildEmbedUrl(fbId, state.player.item, state.player.season, state.player.episode);
-      navigatePlayerToEmbed(fallbackUrl);
+      tryArchiveOrShowFallback();
       return false;
     }
     srvStatBump(state.player.serverId, false);
@@ -2061,7 +2080,10 @@
     video.style.cursor = 'pointer';
     viewport.appendChild(video);
     state.player.nativeVideoEl = video;
-    const isHlsSource = /\.m3u8(\?|$)/i.test(rawStreamUrl);
+    const isHlsSource =
+      entry?.kind === 'hls' ||
+      /\.m3u8(\?|$)/i.test(rawStreamUrl) ||
+      /mpegurl/i.test(String(entry?.contentType || ''));
     attachVideoDiagnostics(video, (msg) => handleFatalError(`vídeo não reproduzível (${msg})`), 'vídeo');
     bindCustomPlayerBar(video, relayUrl, Boolean(isHlsSource && window.Hls && window.Hls.isSupported()));
 
@@ -2383,47 +2405,42 @@
       const host = String(srvDef.origin).replace(/^https?:\/\//, '').replace(/\/$/, '');
       const r = await fetch(`${getApiBase()}/api/server-health?host=${encodeURIComponent(host)}`, { signal: AbortSignal.timeout(8000) });
       const j = await r.json().catch(() => null);
-      // SÓ DNS-morto (ou conexão recusada) pula a corrida. Lento/timeout = tenta do mesmo jeito.
-      dead = Boolean(j?.dnsFail) || (j && j.ok === false && j.timedOut === false && !j.status);
+      // Só DNS-morto, redirect para outro site (domínio vendido/estacionado) ou conexão recusada pula a corrida.
+      // Lento/timeout ou tlsWarn (CA recente do Node que o Chromium aceita) = tenta do mesmo jeito.
+      dead = Boolean(j?.dnsFail) || Boolean(j?.redirectedAway) || (j && j.ok === false && j.timedOut === false && !j.tlsWarn && !j.status);
     } catch { dead = false; }
     srvHealthCache.set(srvDef.id, { until: now + 10 * 60000, dead });
     return dead;
   }
 
-  async function startHarvestPlayback(embedUrl, { resetTried = true, statusNote = '' } = {}) {
+  async function startHarvestPlayback(embedUrl, { resetTried = true, statusNote = '', singleServer = false } = {}) {
     const kuhiSrv = EMBED_SERVERS.find((s3) => s3.id === state.player.serverId);
     if (kuhiSrv?.direct && Number(state.player.item?.anilistId) > 0) {
       return playKuhiDirect(kuhiSrv, statusNote);
-    }
-    // Preflight: servidor com DNS/site morto pula em ~2s em vez de 15s
-    const thisSrv = EMBED_SERVERS.find((s3) => s3.id === state.player.serverId);
-    if (thisSrv && !thisSrv.direct && await isServerUnhealthy(thisSrv)) {
-      console.warn(`[Plasma Harvest] ${thisSrv.label}: fora do ar (preflight) — pulando`);
-      return tryNextHarvestServer('fora do ar');
     }
     const cleanUrl = String(embedUrl || '').trim();
     if (!cleanUrl || !hasNativeHarvester()) {
       return navigatePlayerToEmbed(cleanUrl);
     }
 
-    // CACHE: stream colhido há pouco para este título/episódio? toca direto
-    const ckKey = harvestCacheKey();
-    const ckHit = harvestCacheGet(ckKey);
-    if (ckHit?.url) {
-      state.player.harvestTried.add(state.player.serverId);
-      console.log('[Plasma Harvest] cache hit:', ckKey);
-      return playHarvestedM3u8(ckHit, cleanUrl);
+    // CACHE: stream colhido há pouco para este título/episódio? toca direto (exceto quando o usuário escolheu manualmente outro servidor)
+    if (!singleServer && !state.player.audioSearch?.active) {
+      const ckKey = harvestCacheKey();
+      const ckHit = harvestCacheGet(ckKey);
+      if (ckHit?.url) {
+        state.player.harvestTried.add(state.player.serverId);
+        console.log('[Plasma Harvest] cache hit:', ckKey);
+        return playHarvestedM3u8(ckHit, cleanUrl);
+      }
     }
 
     if (resetTried) {
       state.player.kuhiAltTried = false;
-      state.player.harvestTried = new Set([state.player.serverId]);
-    } else {
-      state.player.harvestTried.add(state.player.serverId);
+      state.player.harvestTried = new Set();
     }
 
-    const totalServers = EMBED_SERVERS.length;
-    const attemptNum = Math.min(totalServers, state.player.harvestTried.size);
+    const eligibleServers = getServersForItem(state.player.item).filter((s) => !s.direct);
+    const totalServers = Math.max(1, eligibleServers.length);
     const maxSec = Math.round(HARVEST_TIMEOUT_MS / 1000);
     const srvLabel = EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId;
 
@@ -2452,20 +2469,13 @@
       renderHarvestChipUI();
     } catch {}
 
-    if (isElectron) {
-      try {
-        const snap = await window.plasmaBridge.allowNavigation(cleanUrl, true);
-        state.adblock = { ...state.adblock, ...snap };
-        renderAdblockUI();
-      } catch {}
-    }
-
+    const attemptNum = Math.min(totalServers, state.player.harvestTried.size + 1);
     const viewport = $('playerViewport');
     viewport.innerHTML = `
       <div class="harvest-overlay">
         <div class="harvest-spinner" aria-hidden="true"></div>
         <strong>Colhendo stream (${attemptNum}/${totalServers} servidores)...</strong>
-        <p id="harvestStatusText">${esc(statusNote || 'Buscando link direto (.m3u8) sem anúncios.')} (<span id="harvestElapsedSec">0</span>s / ${maxSec}s)</p>
+        <p id="harvestStatusText">${esc(statusNote || `Consultando ${srvLabel} e servidores em paralelo…`)} (<span id="harvestElapsedSec">0</span>s / ${maxSec}s)</p>
         <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
           <button type="button" id="btnHarvestNextNow" class="btn btn-glass btn-sm">Próximo servidor →</button>
           <button type="button" id="btnHarvestFallbackNow" class="btn btn-glass btn-sm">Usar player do servidor</button>
@@ -2502,6 +2512,7 @@
         const hostOf = (u) => { try { return String(u || '').replace(/^https?:\/\//, '').split('/')[0].toLowerCase(); } catch { return ''; } };
         const eHosts = [hostOf(entry.referer), hostOf(entry.url)];
         const winner = EMBED_SERVERS.find((s4) => eHosts.some((h) => h && (h === hostOf(s4.origin) || h.endsWith('.' + hostOf(s4.origin)))))
+          || EMBED_SERVERS.find((s4) => (state.player.harvestRaceBatch || []).includes(s4.id))
           || EMBED_SERVERS.find((s4) => state.player.harvestTried.has(s4.id) && getServersForItem(state.player.item).some((x) => (x.id || x) === s4.id))
           || null;
         if (winner) {
@@ -2529,28 +2540,33 @@
         state.player.aniReResolved = true;
         try { await resolveTmdbAnimeToAniList(it0); } catch {}
       }
-      const ordered = orderedHarvestServers()
+      let ordered = orderedHarvestServers()
         .filter((id) => !state.player.harvestTried.has(id))
         .filter((id) => !(EMBED_SERVERS.find((s3) => s3.id === id) || {}).direct); // kuhi é fonte direta, não webview
-      // Para animes com servidores dedicados (SUB ou DUB), corre APENAS eles primeiro — evita que vidfast/vidlink (inglês) vençam a corrida!
-      const prefLang = getTitleAudioPref(it0);
-      const animeDedicatedPool = Number(it0?.anilistId) > 0
-        ? (prefLang === 'en' ? ['vidnest_ani_dub', 'megaplay_dub'] : ['vidnest_ani_sub', 'megaplay_sub'])
-        : [];
-      const untriedDedicated = ordered.filter((id) => animeDedicatedPool.includes(id));
-      const batch = (untriedDedicated.length ? untriedDedicated : ordered).slice(0, 3);
+
+      // Garante que o servidor selecionado atual (ex.: escolhido pelo usuário ou próximo da fila) seja testado PRIMEIRO e nunca pulado!
+      const curSrvId = state.player.serverId;
+      const curSrvDef = EMBED_SERVERS.find((s3) => s3.id === curSrvId);
+      if (curSrvDef && !curSrvDef.direct && !state.player.harvestTried.has(curSrvId)) {
+        ordered = [curSrvId, ...ordered.filter((id) => id !== curSrvId)];
+      }
+
+      let batch;
+      if (singleServer || state.player.audioSearch?.active) {
+        batch = ordered.slice(0, 1);
+      } else {
+        // Para animes com servidores dedicados (SUB ou DUB), corre APENAS eles primeiro — evita que vidfast/vidlink (inglês) vençam a corrida!
+        const prefLang = getTitleAudioPref(it0);
+        const animeDedicatedPool = Number(it0?.anilistId) > 0
+          ? (prefLang === 'en' ? ['vidnest_ani_dub', 'megaplay_dub'] : ['vidnest_ani_sub', 'megaplay_sub'])
+          : [];
+        const untriedDedicated = ordered.filter((id) => animeDedicatedPool.includes(id));
+        batch = (untriedDedicated.length ? untriedDedicated : ordered).slice(0, 3);
+      }
+
       if (!batch.length) {
         stopHarvestSession({ clearSlot: true });
-        toast('Player próprio indisponível nos servidores — abrindo player do servidor');
-        if (!state.currentProfile?.is_kids) toast('Dica: títulos assim costumam estar no 🧲 Torrent (com legendas inclusas)');
-        const curDef = EMBED_SERVERS.find((s) => s.id === state.player.serverId);
-        const fbId = curDef?.direct ? pickHttpEmbedFallbackId(state.player.item) : state.player.serverId;
-        if (fbId !== state.player.serverId) {
-          state.player.serverId = fbId;
-          paintPlayerServers(cachedExtraRepos);
-        }
-        const fbUrl = buildEmbedUrl(fbId, state.player.item, state.player.season, state.player.episode);
-        return navigatePlayerToEmbed(fbUrl);
+        return tryArchiveOrShowFallback();
       }
       batch.forEach((id) => state.player.harvestTried.add(id));
       // preflight de saúde em paralelo (cache 10min) — mortos saem antes de abrir webview
@@ -2561,9 +2577,21 @@
       if (!alive.length) {
         return tryNextHarvestServer('fora do ar');
       }
+
+      // Libera todos os domínios do lote paralelo na trava anti-redirect (mantendo bloqueio de anúncios/popups!)
+      try {
+        const snap = await window.plasmaBridge.allowNavigation(
+          buildEmbedUrl(alive[0].id, state.player.item, state.player.season, state.player.episode),
+          true,
+          alive.map((d) => d.origin)
+        );
+        state.adblock = { ...state.adblock, ...snap };
+        renderAdblockUI();
+      } catch {}
+
       const batchLabel = alive.map((d) => d.label.replace(' Anime', '').replace(' (Original SUB)', '·SUB').replace(' (DUB)', '·DUB')).join(' + ');
       const stText = $('harvestStatusText');
-      if (stText) stText.innerHTML = `Correndo ${alive.length} servidores em paralelo: <strong>${esc(batchLabel)}</strong> (<span id="harvestElapsedSec">0</span>s / ${maxSec}s)`;
+      if (stText) stText.innerHTML = `Correndo ${alive.length} servidor${alive.length > 1 ? 'es em paralelo' : ''}: <strong>${esc(batchLabel)}</strong> (<span id="harvestElapsedSec">0</span>s / ${maxSec}s)`;
 
       for (const d of alive) {
         const wv = document.createElement('webview');
@@ -2600,6 +2628,12 @@
         wv.setAttribute('src', buildEmbedUrl(d.id, state.player.item, state.player.season, state.player.episode));
       }
     } else if (hasAndroidHarvester()) {
+      const thisSrv = EMBED_SERVERS.find((s3) => s3.id === state.player.serverId);
+      state.player.harvestTried.add(state.player.serverId);
+      if (thisSrv && !thisSrv.direct && await isServerUnhealthy(thisSrv)) {
+        console.warn(`[Plasma Harvest] ${thisSrv.label}: fora do ar (preflight) — pulando`);
+        return tryNextHarvestServer('fora do ar');
+      }
       androidStreamListeners.add(onCaptured);
       state.player.harvestUnsub = () => androidStreamListeners.delete(onCaptured);
       try {
@@ -2610,7 +2644,7 @@
       }
     }
 
-    // Timeout rápido (12s por servidor): sem .m3u8 -> tenta automaticamente o próximo servidor
+    // Timeout rápido por lote: sem stream -> tenta automaticamente o próximo lote / Archive
     state.player.harvestTimer = setTimeout(async () => {
       if (!state.player.open || !state.player.harvestActive || state.player.currentUrl !== cleanUrl) return;
       try {
@@ -2623,14 +2657,264 @@
         if (snap?.streams?.length) {
           state.player.harvestCount = snap.count;
           renderHarvestChipUI();
-          const ordered = snap.streams.slice().sort((x, y) => (Number(/\.m3u8/i.test(y.url || '')) - Number(/\.m3u8/i.test(x.url || ''))));
-          playHarvestedM3u8(ordered[0], cleanUrl);
+          const orderedSnap = snap.streams.slice().sort((x, y) => (Number(/\.m3u8/i.test(y.url || '')) - Number(/\.m3u8/i.test(x.url || ''))));
+          playHarvestedM3u8(orderedSnap[0], cleanUrl);
           return;
         }
       } catch {}
       (state.player.harvestRaceBatch || []).forEach((id) => srvStatBump(id, false));
       tryNextHarvestServer(`sem stream em ${maxSec}s`);
     }, HARVEST_TIMEOUT_MS);
+  }
+
+  // ---------- Fallback inteligente p/ filmes antigos / clássicos: Internet Archive + Torrents ----------
+  function ensureArchiveMatchForCurrentItem(item = state.player.item) {
+    if (!item || item.type !== 'movie') return Promise.resolve({ best: null, candidates: [] });
+    const key = `${item.tmdbId || item.title}:${item.type}:${String(item.year || '').slice(0, 4)}`;
+    if (state.player.archiveMatchKey === key && state.player.archiveMatchPromise) {
+      return state.player.archiveMatchPromise;
+    }
+    state.player.archiveMatchKey = key;
+    state.player.archiveMatchData = null;
+
+    const p = (async () => {
+      try {
+        let origTitle = String(item.originalTitle || '').trim();
+        let runtime = Number(item.runtime || 0);
+        let year = String(item.year || '').slice(0, 4);
+        // Itens vindos do Histórico/Watchlist podem não ter originalTitle: consulta cache ou /api/online/details
+        if ((!origTitle || !year) && item.tmdbId) {
+          const dKey = `${item.type || 'movie'}:${item.tmdbId}`;
+          const cached = mediaDetailsCache.get(dKey)?.data;
+          if (cached) {
+            if (!origTitle && cached.originalTitle) origTitle = cached.originalTitle;
+            if (!runtime && cached.runtime) runtime = Number(cached.runtime || 0);
+            if (!year && cached.year) year = String(cached.year).slice(0, 4);
+          } else {
+            try {
+              const full = await api(`/api/online/details?type=movie&tmdbId=${item.tmdbId}`);
+              if (full) {
+                if (!origTitle && full.originalTitle) origTitle = full.originalTitle;
+                if (!runtime && full.runtime) runtime = Number(full.runtime || 0);
+                if (!year && full.year) year = String(full.year).slice(0, 4);
+                item.originalTitle = origTitle || item.originalTitle || '';
+                item.runtime = runtime || item.runtime || 0;
+              }
+            } catch {}
+          }
+        }
+        const qs = new URLSearchParams({
+          title: String(item.title || '').trim(),
+          originalTitle: origTitle,
+          year,
+          runtime: runtime ? String(runtime) : '',
+        });
+        const data = await api(`/api/archive/match?${qs.toString()}`);
+        const normalized = {
+          best: data?.best || null,
+          candidates: Array.isArray(data?.candidates) ? data.candidates : [],
+        };
+        if (state.player.archiveMatchKey === key) {
+          state.player.archiveMatchData = normalized;
+          if (normalized.candidates.length) state.player.archiveCandidates = normalized.candidates;
+        }
+        return normalized;
+      } catch {
+        return { best: null, candidates: [] };
+      }
+    })();
+
+    state.player.archiveMatchPromise = p;
+    return p;
+  }
+
+  function playTmdbItemFromArchive(archiveMatch, candidates = [], { auto = false } = {}) {
+    if (!archiveMatch?.videos?.length) return false;
+    stopHarvestSession({ clearSlot: true });
+    clearPlayerTimers();
+    destroyHlsInstance();
+
+    state.player.serverId = 'archive';
+    state.player.archiveMeta = archiveMatch;
+    if (Array.isArray(candidates) && candidates.length) {
+      state.player.archiveCandidates = candidates;
+    }
+    state.player.archiveFallbackTried = true;
+    paintPlayerServers(cachedExtraRepos);
+    $('btnPlayerDownload')?.classList.remove('hidden');
+    $('btnPlayerAudio')?.classList.remove('hidden');
+    $('btnPlayerCaptions')?.classList.remove('hidden');
+
+    const videos = archiveMatch.videos;
+    const subs = archiveMatch.subtitles || [];
+    playNativeVideoUrl(videos[0].url, subs);
+
+    if (videos.length > 1) {
+      const drawer = $('playerEpisodesDrawer');
+      const list = $('playerEpisodesList');
+      $('epDrawerHeading').textContent = `Partes / Capítulos · Internet Archive (${videos.length})`;
+      drawer.classList.remove('hidden');
+      let activeIdx = 0;
+      const renderParts = () => {
+        list.innerHTML = videos
+          .map(
+            (v, i) => `
+            <button type="button" class="ep-card ${i === activeIdx ? 'active' : ''}" data-ar-part="${i}">
+              <span class="ep-card-num">P${String(i + 1).padStart(2, '0')}</span>
+              <span class="ep-card-name" title="${esc(v.name)}">${esc(v.name)}</span>
+            </button>`
+          )
+          .join('');
+        list.querySelectorAll('[data-ar-part]').forEach((b) => {
+          b.onclick = () => {
+            activeIdx = Number(b.dataset.arPart);
+            playNativeVideoUrl(videos[activeIdx].url, subs);
+            renderParts();
+          };
+        });
+      };
+      renderParts();
+    } else if (state.player.item?.type === 'movie') {
+      $('playerEpisodesDrawer')?.classList.add('hidden');
+    }
+
+    saveWatchHistory();
+    toast(
+      auto
+        ? `Encontrado no Internet Archive: ${archiveMatch.title}${videos.length > 1 ? ` (${videos.length} partes)` : ''} — reproduzindo direto!`
+        : `Reproduzindo via Internet Archive: ${archiveMatch.title}`,
+      'success'
+    );
+    return true;
+  }
+
+  async function tryArchiveOrShowFallback() {
+    if (!state.player.open || !state.player.item?.tmdbId) return false;
+    const item = state.player.item;
+    const viewport = $('playerViewport');
+
+    if (item.type === 'movie' && !state.player.archiveFallbackTried) {
+      state.player.archiveFallbackTried = true;
+      if (viewport) {
+        viewport.innerHTML = `
+          <div class="harvest-overlay">
+            <div class="harvest-spinner" aria-hidden="true"></div>
+            <strong>Buscando no Internet Archive…</strong>
+            <p class="muted small" style="margin:0;">Os servidores principais não tinham este título. Verificando acervos de clássicos…</p>
+          </div>`;
+      }
+      const res = await ensureArchiveMatchForCurrentItem(item);
+      if (!state.player.open || state.player.item?.tmdbId !== item.tmdbId) return false;
+      if (res?.best?.videos?.length) {
+        return playTmdbItemFromArchive(res.best, res.candidates || [], { auto: true });
+      }
+      showPlaybackFallbackOverlay(res?.candidates || []);
+      return false;
+    }
+
+    showPlaybackFallbackOverlay(state.player.archiveCandidates || []);
+    return false;
+  }
+
+  function showPlaybackFallbackOverlay(archiveCandidates = []) {
+    stopHarvestSession({ clearSlot: true });
+    clearPlayerTimers();
+    destroyHlsInstance();
+    $('playerLoadingBar')?.classList.add('hidden');
+    $('customPlayerBar')?.classList.add('hidden');
+
+    const item = state.player.item;
+    const viewport = $('playerViewport');
+    if (!viewport || !item) return;
+
+    const isKids = Boolean(state.currentProfile?.is_kids);
+    const fbId = pickHttpEmbedFallbackId(item);
+    const fbUrl = buildEmbedUrl(fbId, item, state.player.season, state.player.episode);
+
+    const candButtons = (archiveCandidates || [])
+      .slice(0, 3)
+      .map(
+        (c, idx) => `
+        <button type="button" class="btn btn-accent btn-sm" data-fb-archive="${idx}">
+          ▶ Archive: ${esc(String(c.title || c.identifier).slice(0, 48))}${c.year ? ` (${esc(c.year)})` : ''}
+        </button>`
+      )
+      .join('');
+
+    viewport.innerHTML = `
+      <div class="harvest-overlay" style="gap:12px; max-width:640px; margin:0 auto;">
+        <strong style="font-size:1.05rem;">Nenhum servidor automático encontrou este título</strong>
+        <p class="muted small" style="margin:0; line-height:1.5;">
+          Filmes antigos ou raros costumam estar disponíveis no <strong>Internet Archive</strong> ou via <strong>🧲 Torrent (Stremio)</strong>.
+        </p>
+        ${candButtons ? `<div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">${candButtons}</div>` : ''}
+        <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
+          ${!isKids ? '<button type="button" id="btnFbOpenTorrents" class="btn btn-accent btn-sm">🧲 Ver fontes Torrent…</button>' : ''}
+          <button type="button" id="btnFbSearchArchive" class="btn btn-glass btn-sm">🏛️ Buscar no Internet Archive</button>
+          <button type="button" id="btnFbOpenEmbed" class="btn btn-glass btn-sm">Abrir player do servidor</button>
+        </div>
+      </div>`;
+
+    viewport.querySelectorAll('[data-fb-archive]').forEach((btn) => {
+      btn.onclick = () => {
+        const cand = archiveCandidates[Number(btn.dataset.fbArchive)];
+        if (cand?.videos?.length) playTmdbItemFromArchive(cand, archiveCandidates);
+      };
+    });
+
+    const btnTor = $('btnFbOpenTorrents');
+    if (btnTor) {
+      btnTor.onclick = () => openTorrentsPopover();
+      // Consulta contagem de torrents em background para indicar imediatamente ao usuário quantas fontes existem
+      if (item.tmdbId) {
+        const q = new URLSearchParams({
+          type: item.type || 'movie',
+          tmdbId: String(item.tmdbId),
+          season: String(state.player.season || 1),
+          episode: String(state.player.episode || 1),
+          lang: 'all',
+        });
+        api(`/api/stremio/streams?${q.toString()}`)
+          .then((d) => {
+            const rows = d?.streams || [];
+            if (!btnTor.isConnected) return;
+            if (!rows.length) {
+              btnTor.textContent = '🧲 Torrents (nenhum encontrado)';
+              return;
+            }
+            const topSeeds = Math.max(0, ...rows.map((r) => Number(r.seeders || 0)));
+            btnTor.textContent = topSeeds > 0
+              ? `🧲 Abrir Torrents (${rows.length} fontes · até ${topSeeds} seeds)`
+              : `🧲 Abrir Torrents (${rows.length} fontes)`;
+          })
+          .catch(() => {});
+      }
+    }
+
+    const btnArch = $('btnFbSearchArchive');
+    if (btnArch) {
+      btnArch.onclick = () => {
+        const q = item.originalTitle || item.title || '';
+        closePlayer();
+        state.section = 'acervo';
+        state.acervo.tab = 'archive';
+        renderCurrentView();
+        const inp = $('archiveQueryInput');
+        if (inp) inp.value = q;
+        state.acervo.query = q;
+        loadArchiveCatalog(true);
+      };
+    }
+
+    const btnEmb = $('btnFbOpenEmbed');
+    if (btnEmb) {
+      btnEmb.onclick = () => {
+        state.player.serverId = fbId;
+        state.player.triedServers = new Set([fbId]);
+        paintPlayerServers(cachedExtraRepos);
+        navigatePlayerToEmbed(fbUrl);
+      };
+    }
   }
 
   function focusActiveWebview() {
@@ -2645,9 +2929,10 @@
   function tryNextEmbedServer(reason = '') {
     if (!state.player.open || state.player.kind !== 'embed' || !state.player.item?.tmdbId) return false;
     state.player.triedServers.add(state.player.serverId);
-    const nextSrv = EMBED_SERVERS.find((s) => !state.player.triedServers.has(s.id));
+    const available = getServersForItem(state.player.item).filter((s) => !s.direct);
+    const nextSrv = available.find((s) => !state.player.triedServers.has(s.id));
     if (!nextSrv) {
-      toast('Nenhum servidor retornou vídeo para este título. Tente pesquisar no Acervo / Internet Archive.');
+      tryArchiveOrShowFallback();
       return false;
     }
     const prevLabel = EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId;
@@ -2655,7 +2940,7 @@
     renderPlayerServers();
     toast(`${prevLabel} ${reason || 'indisponível'} — alternando para ${nextSrv.label}...`);
     const target = buildEmbedUrl(nextSrv.id, state.player.item, state.player.season, state.player.episode);
-    navigatePlayerTo(target);
+    navigatePlayerToEmbed(target);
     return true;
   }
 
@@ -2852,20 +3137,24 @@
     }
   }
 
-  async function navigatePlayerTo(url) {
+  async function navigatePlayerTo(url, opts = {}) {
     if (state.player.harvestMode && hasNativeHarvester() && state.player.item?.tmdbId) {
-      return startHarvestPlayback(url);
+      return startHarvestPlayback(url, opts);
     }
     return navigatePlayerToEmbed(url);
   }
 
   // Player HTML5 nativo (para Internet Archive e links diretos .mp4/.webm/.ogv)
   function playNativeVideoUrl(streamUrl, subtitles = []) {
+    stopHarvestSession({ clearSlot: true });
     clearPlayerTimers();
+    destroyHlsInstance();
     state.player.kind = 'native';
     state.player.webviewEl = null;
     state.player.currentUrl = streamUrl;
     $('playerLoadingBar').classList.add('hidden');
+    $('btnPlayerAudio')?.classList.remove('hidden');
+    $('btnPlayerCaptions')?.classList.remove('hidden');
 
     const viewport = $('playerViewport');
     viewport.innerHTML = '';
@@ -2874,7 +3163,11 @@
     video.controls = false;
     video.autoplay = true;
     video.playsInline = true;
-    video.crossOrigin = 'anonymous';
+    // Só ativa crossOrigin="anonymous" em URLs same-origin/locais — nós CDN do Archive (dn*.archive.org)
+    // podem omitir Access-Control-Allow-Origin e o Chromium bloqueia o vídeo se crossOrigin estiver ligado!
+    if (isSameOriginOrLocalUrl(streamUrl)) {
+      video.crossOrigin = 'anonymous';
+    }
     video.src = streamUrl;
     video.style.width = '100%';
     video.style.height = '100%';
@@ -2903,6 +3196,12 @@
     attachVideoDiagnostics(video, (msg) => toast(`Vídeo não reproduzível (${msg})`, 'error'), 'vídeo');
     bindCustomPlayerBar(video, streamUrl, /\.m3u8(\?|$)/i.test(streamUrl));
     renderCustomQualityMenu(null, video);
+    if (state.player.activeSubVtt) {
+      const curEpKey = `${state.player.item?.tmdbId}:${state.player.season || 1}:${state.player.episode || 1}`;
+      if (!state.player.activeSubEpisodeKey || state.player.activeSubEpisodeKey === curEpKey) {
+        applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang);
+      }
+    }
     video.play().catch(() => {});
   }
 
@@ -3797,6 +4096,10 @@
       const esc = (t) => String(t || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
       list.innerHTML = rows.map((r, i) => {
         const badges = [
+          r.quality ? `<span class="track-opt-tag">${esc(r.quality)}</span>` : '',
+          typeof r.seeders === 'number' && !r.direct
+            ? `<span class="track-opt-tag" style="${r.seeders > 0 ? 'color:#6ee7b7;' : 'opacity:.6;'}">👤 ${r.seeders}</span>`
+            : '',
           r.dubbed ? '<span class="track-opt-tag">🎙 DUB</span>' : (r.legendado ? '<span class="track-opt-tag">💬 LEG</span>' : ''),
           (r.langs || []).slice(0, 4).map((l) => `<span class="track-opt-tag">${esc(l)}</span>`).join(''),
           r.size ? `<span class="track-opt-tag">${esc(r.size)}</span>` : '',
@@ -4511,6 +4814,9 @@
         }
       }
       if (state.player.open && state.player.item?.tmdbId === item.tmdbId) {
+        if (full.originalTitle && !item.originalTitle) item.originalTitle = full.originalTitle;
+        if (full.runtime && !item.runtime) item.runtime = Number(full.runtime || 0);
+        if (full.year && !item.year) item.year = String(full.year);
         renderMediaInfoBox(full);
         if (!Number(item.anilistId) && Array.isArray(full.genreIds) && full.genreIds.includes(16) && ['ja', 'ko', 'zh'].includes(full.originalLanguage)) {
           item.isAnime = true;
@@ -4648,6 +4954,19 @@
         <span class="track-opt-label">Internet Archive</span>
       </button>`);
 
+    const arCands = Array.isArray(state.player.archiveCandidates) ? state.player.archiveCandidates : [];
+    if (arCands.length > 1) {
+      arCands.slice(0, 4).forEach((c, idx) => {
+        const activeCand = state.player.serverId === 'archive' && state.player.archiveMeta?.identifier === c.identifier;
+        blocks.push(`
+          <button type="button" class="track-option ${activeCand ? 'active' : ''}" data-srv-archive-cand="${idx}" style="padding-left:22px;">
+            <span class="track-check">${activeCand ? '✓' : '↳'}</span>
+            <span class="track-opt-label">${esc(String(c.title || c.identifier).slice(0, 42))}${c.year ? ` (${esc(c.year)})` : ''}</span>
+            <span class="track-opt-tag">${c.videos?.length > 1 ? `${c.videos.length}p` : 'MP4'}</span>
+          </button>`);
+      });
+    }
+
     for (const r of extraRepos) {
       blocks.push(`
         <button type="button" class="track-option" data-srv-repo="${r.id}" data-srv-rname="${esc(r.name)}">
@@ -4669,9 +4988,18 @@
         state.player.triedServers = new Set([btn.dataset.srv]);
         paintPlayerServers(cachedExtraRepos);
         const target = buildEmbedUrl(state.player.serverId, state.player.item, state.player.season, state.player.episode);
-        navigatePlayerTo(target);
+        navigatePlayerTo(target, { resetTried: true, singleServer: true });
         saveWatchHistory();
         toast(`Servidor: ${EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId}`, 'success');
+      };
+    });
+
+    bar.querySelectorAll('[data-srv-archive-cand]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        $('serverPopover').classList.add('hidden');
+        const cand = (state.player.archiveCandidates || [])[Number(btn.dataset.srvArchiveCand)];
+        if (cand?.videos?.length) playTmdbItemFromArchive(cand, state.player.archiveCandidates);
       };
     });
 
@@ -4680,12 +5008,21 @@
       archBtn.onclick = async (e) => {
         e.stopPropagation();
         $('serverPopover').classList.add('hidden');
-        const q = state.player.item?.title || '';
+        const it = state.player.item;
+        const q = it?.originalTitle || it?.title || '';
         if (!q) return;
         state.player.serverId = 'archive';
         paintPlayerServers(cachedExtraRepos);
         toast(`Buscando "${q}" no Internet Archive...`);
         try {
+          if (it?.tmdbId && it?.type === 'movie') {
+            const matched = await ensureArchiveMatchForCurrentItem(it);
+            const pick = matched?.best || (matched?.candidates || [])[0];
+            if (pick?.videos?.length) {
+              playTmdbItemFromArchive(pick, matched.candidates || []);
+              return;
+            }
+          }
           const res = await api(`/api/archive/search?q=${encodeURIComponent(q)}&page=1`);
           if (!res.results?.length) return toast('Nenhum resultado encontrado no Archive para este título.');
           openArchiveItemPlayer(res.results[0]);
@@ -4939,13 +5276,25 @@
     const availableForItem = getServersForItem(item);
     const hasAniListId = Number(item.anilistId) > 0;
     const defaultServerId = hasAniListId ? 'kuhi_sub' : 'vidsrc';
+    const preferSavedArchive = item.serverId === 'archive' && item.type === 'movie';
     state.player.serverId =
-      item.serverId && availableForItem.some((s) => s.id === item.serverId) ? item.serverId : defaultServerId;
+      preferSavedArchive
+        ? 'archive'
+        : item.serverId && availableForItem.some((s) => s.id === item.serverId)
+          ? item.serverId
+          : defaultServerId;
     state.player.triedServers = new Set([state.player.serverId]);
     state.player.nativeAudioTracks = [];
     state.player.nativeTextTracks = [];
     state.player.subDelay = 0;
     state.player.autoAudioTriedForKey = '';
+    state.player.aniReResolved = false;
+    state.player.archiveMatchKey = '';
+    state.player.archiveMatchPromise = null;
+    state.player.archiveMatchData = null;
+    state.player.archiveMeta = null;
+    state.player.archiveCandidates = [];
+    state.player.archiveFallbackTried = false;
 
     $('playerPanel').classList.remove('hidden');
     $('playerModeBadge').textContent = item.type === 'tv' ? 'Série / Anime' : 'Filme';
@@ -4965,10 +5314,23 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
     const itemYearNum = Number(String(item.year || '').slice(0, 4));
     if (item.type === 'movie' && itemYearNum > 0 && itemYearNum <= 1985) {
-      toast('Clássico: o Internet Archive também está disponível em Servidores ▾ (áudio estéreo limpo).');
+      // Pré-consulta o Internet Archive em paralelo p/ fallback instantâneo de clássicos
+      ensureArchiveMatchForCurrentItem(item).catch(() => {});
+      toast('Clássico: o Internet Archive também está disponível em Servidores ▾ (e entra automático se os embeds falharem).');
     }
 
     const playCurrent = async () => {
+      // Se o histórico salvou 'archive' como servidor vencedor, abre direto do Internet Archive
+      if (preferSavedArchive) {
+        loadExternalSubtitlesForCurrentItem();
+        const matched = await ensureArchiveMatchForCurrentItem(item);
+        if (state.player.open && state.player.item?.tmdbId === item.tmdbId && matched?.best?.videos?.length) {
+          playTmdbItemFromArchive(matched.best, matched.candidates || [], { auto: true });
+          return;
+        }
+        state.player.serverId = defaultServerId;
+        paintPlayerServers(cachedExtraRepos);
+      }
       applyAudioPrefToServerSelection();
       if (state.player.harvestMode && hasNativeHarvester()) {
         state.player.harvestTried = new Set();
@@ -4984,7 +5346,7 @@
         return;
       }
       const requested = state.player.serverId;
-      const best = await pickBestReachableServer(requested);
+      const best = await pickBestReachableServer(requested, item);
       if (best !== requested) {
         state.player.serverId = best;
         paintPlayerServers(cachedExtraRepos);
