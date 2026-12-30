@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Plasma — Downloads</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(1200px 600px at 20% -10%, #1c1533 0%, #0b0b12 55%);
+    font-family: Inter, -apple-system, sans-serif; color: #e8e6f0; padding: 24px;
+  }
+  .card {
+    width: 100%; max-width: 560px; background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(255,255,255,0.09); border-radius: 18px; padding: 28px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.5);
+  }
+  .logo { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+  .logo .p {
+    width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center;
+    background: linear-gradient(135deg, #7c3aed, #4f46e5); font-weight: 800; font-size: 22px;
+  }
+  h1 { font-size: 22px; }
+  .sub { color: #9a96ad; font-size: 13px; margin: 10px 0 22px; line-height: 1.5; }
+  .ver { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+  .tag {
+    font-size: 12px; padding: 5px 10px; border-radius: 999px;
+    background: rgba(124,58,237,0.18); border: 1px solid rgba(124,58,237,0.4);
+  }
+  a.btn {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    text-decoration: none; color: inherit; padding: 16px 18px; border-radius: 14px;
+    margin-bottom: 12px; border: 1px solid rgba(255,255,255,0.1);
+    transition: transform .12s ease, border-color .12s ease;
+  }
+  a.btn:hover { transform: translateY(-2px); border-color: rgba(124,58,237,0.65); }
+  a.btn .t { font-weight: 700; }
+  a.btn .d { font-size: 12px; color: #9a96ad; margin-top: 3px; }
+  a.btn .go { font-size: 20px; }
+  a.btn.primary { background: linear-gradient(135deg, #7c3aed, #4f46e5); border: none; }
+  a.btn.primary .d { color: rgba(255,255,255,0.75); }
+  .qr-box { display: flex; gap: 16px; align-items: center; margin-top: 20px; padding-top: 18px; border-top: 1px solid rgba(255,255,255,0.08); }
+  .qr-box img { width: 116px; height: 116px; border-radius: 10px; background: #fff; padding: 6px; }
+  .qr-box p { font-size: 12.5px; color: #9a96ad; line-height: 1.5; }
+  .back { margin-top: 18px; text-align: center; }
+  .back a { color: #8b7bd8; font-size: 13px; text-decoration: none; }
+  .back a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo"><div class="p">P</div><h1>Plasma</h1></div>
+    <p class="sub">Seu streaming pessoal. Baixe o app Android ou abra direto no navegador — o mesmo catálogo, histórico e progresso.</p>
+    <div class="ver">
+      <span class="tag" id="verTag">versão —</span>
+      <span class="tag" id="dateTag">publicado em —</span>
+    </div>
+
+    <a class="btn primary" href="apk/Plasma.apk" download>
+      <div><div class="t">📱 Baixar app Android (APK)</div><div class="d">Instala direto — com escudo anti-propaganda nativo</div></div>
+      <span class="go">⬇</span>
+    </a>
+    <a class="btn" href="./">
+      <div><div class="t">▶️ Abrir o Plasma (navegador)</div><div class="d">PWA — funciona no PC e no celular, sem instalar</div></div>
+      <span class="go">→</span>
+    </a>
+
+    <div class="qr-box">
+      <img id="qr" alt="QR Code do APK" />
+      <p><strong>No celular?</strong> Aponte a câmera para o QR Code para baixar o APK sem digitar nada.</p>
+    </div>
+
+    <div class="back"><a href="./">← Voltar ao Plasma</a></div>
+  </div>
+  <script>
+    fetch('app-version.json', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d) => {
+        document.getElementById('verTag').textContent = 'versão v' + d.version;
+        document.getElementById('dateTag').textContent = 'publicado em ' + (d.apkDate || '—');
+        if (d.notes) {
+          const p = document.createElement('p');
+          p.className = 'sub';
+          p.style.marginTop = '-12px';
+          p.textContent = d.notes;
+          document.querySelector('.ver').after(p);
+        }
+      })
+      .catch(() => {});
+    const qr = document.getElementById('qr');
+    qr.src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(location.href.replace(/download\\.html.*$/, 'apk/Plasma.apk'));
+  </script>
+</body>
+</html>

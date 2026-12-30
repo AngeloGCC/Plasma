@@ -1006,6 +1006,20 @@ async function handleApi(req, res, urlObj) {
     }
   }
 
+  // Versão publicada no Pages (p/ aviso de atualização dentro do app)
+  if (pathname === '/api/app-version' && method === 'GET') {
+    try {
+      const r = await fetch('https://angelogcc.github.io/Plasma/app-version.json', {
+        headers: { 'User-Agent': 'Mozilla/5.0', 'Cache-Control': 'no-cache' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return sendJson(res, 200, await r.json());
+    } catch (e) {
+      return sendJson(res, 200, { version: 0, offline: true, error: String(e.message || e).slice(0, 60) });
+    }
+  }
+
   if (pathname === '/api/health' && method === 'GET') {
     return sendJson(res, 200, { ok: true, name: 'Plasma', version: '2.5.0' });
   }

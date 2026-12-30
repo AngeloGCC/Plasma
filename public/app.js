@@ -7178,6 +7178,48 @@
     }
   }
 
+  // ===== Aviso de atualização (compara com a versão publicada no Pages) =====
+  function ownAppVersion() {
+    const src = document.querySelector('script[src*="app.js?v="]')?.getAttribute('src') || '';
+    const m = src.match(/v=(\d+)/);
+    return m ? Number(m[1]) : 0;
+  }
+  function showUpdateBanner(pubVer) {
+    try {
+      if (Number(localStorage.getItem('plasma_update_seen') || 0) >= pubVer) return;
+      document.getElementById('plasmaUpdateBanner')?.remove();
+      const b = document.createElement('div');
+      b.id = 'plasmaUpdateBanner';
+      b.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:9999;display:flex;gap:10px;align-items:center;padding:12px 16px;border-radius:14px;background:linear-gradient(135deg,#7c3aed,#4f46e5);color:#fff;box-shadow:0 12px 32px rgba(0,0,0,.45);font-family:Inter,sans-serif;font-size:14px;';
+      b.innerHTML = `<span>🔄 <strong>Nova versão v${pubVer}</strong> disponível</span>`;
+      const mk = (txt, act) => {
+        const btn = document.createElement('button');
+        btn.textContent = txt;
+        btn.style.cssText = 'padding:7px 12px;border-radius:10px;border:none;cursor:pointer;font-weight:700;font-size:13px;' + (act === 'go' ? 'background:#fff;color:#4f46e5;' : 'background:rgba(255,255,255,.18);color:#fff;');
+        btn.onclick = () => {
+          localStorage.setItem('plasma_update_seen', String(pubVer));
+          b.remove();
+          if (act === 'go') location.href = 'download.html';
+        };
+        return btn;
+      };
+      b.appendChild(mk('Baixar', 'go'));
+      b.appendChild(mk('Depois', 'later'));
+      document.body.appendChild(b);
+    } catch {}
+  }
+  function scheduleUpdateCheck(delaySec = 8) {
+    setTimeout(async () => {
+      try {
+        const d = await (await fetch(`${getApiBase()}/api/app-version`, { signal: AbortSignal.timeout(9000) })).json();
+        const pub = Number(d.version || 0);
+        const mine = ownAppVersion();
+        if (pub > mine) showUpdateBanner(pub);
+      } catch {}
+      scheduleUpdateCheck(1800);
+    }, delaySec * 1000);
+  }
+
   async function boot() {
     applyAccent(localStorage.getItem('plasma_accent') || 'plasma');
     if ('serviceWorker' in navigator && !isElectron) {
@@ -7212,6 +7254,8 @@
     } catch {
       showAuthGate();
     }
+    scheduleUpdateCheck(8);
+
   }
 
   boot().catch((err) => {
