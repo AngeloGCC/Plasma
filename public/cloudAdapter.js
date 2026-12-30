@@ -649,6 +649,10 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       return (rows || []).map(formatProfile);
     }
 
+    if (pathname === '/api/profiles/switch-pin' && method === 'GET') {
+      return { required: false };
+    }
+
     if (pathname === '/api/profiles' && method === 'POST') {
       const name = String(body.name || '').trim().slice(0, 24);
       if (!name) throw new Error('Informe o nome do perfil.');

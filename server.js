@@ -965,10 +965,18 @@ async function handleApi(req, res, urlObj) {
       if (isExtract) {
         const ckey = kuhiPath;
         const p = doFetch().then((r) => {
-          kuhiExtractCache.set(ckey, { t: Date.now(), body: r.buf });
-          if (kuhiExtractCache.size > 400) {
-            const oldest = [...kuhiExtractCache.entries()].sort((a, b) => a[1].t - b[1].t).slice(0, 80);
-            oldest.forEach(([k2]) => kuhiExtractCache.delete(k2));
+          // Só cacheia por 20min quando houver pelo menos 1 stream válido (evita congelar resposta vazia)
+          let hasStreams = false;
+          try {
+            const parsed = JSON.parse(r.buf.toString('utf8'));
+            hasStreams = Array.isArray(parsed?.streams) && parsed.streams.some((x) => x && x.url);
+          } catch {}
+          if (hasStreams) {
+            kuhiExtractCache.set(ckey, { t: Date.now(), body: r.buf });
+            if (kuhiExtractCache.size > 400) {
+              const oldest = [...kuhiExtractCache.entries()].sort((a, b) => a[1].t - b[1].t).slice(0, 80);
+              oldest.forEach(([k2]) => kuhiExtractCache.delete(k2));
+            }
           }
           kuhiExtractInflight.delete(ckey);
           return r;
@@ -1148,6 +1156,10 @@ async function handleApi(req, res, urlObj) {
           });
           upRes.on('end', () => {
             const text = Buffer.concat(chunks).toString('utf8');
+            // Protege contra playlists criptografadas/ofuscadas (ex.: reanime/flixcloud devolvendo base64 em vez de #EXTM3U)
+            if (!text.trimStart().startsWith('#EXTM3U')) {
+              return sendError(res, 502, 'Manifesto HLS inválido ou criptografado.');
+            }
             const toRelay = (u) => {
               const trimmed = String(u || '').trim();
               if (!trimmed || trimmed.startsWith('data:')) return trimmed;
@@ -1192,7 +1204,16 @@ async function handleApi(req, res, urlObj) {
           'Access-Control-Allow-Origin': '*',
           'Cache-Control': 'no-store',
         };
-        if (upRes.headers['content-type']) respHeaders['Content-Type'] = upRes.headers['content-type'];
+        const rawCt = String(upRes.headers['content-type'] || '');
+        const isDisguisedSegment =
+          /\/(?:seg|segment|chunk|frag)[-_][^/?#]+/i.test(cur.pathname) &&
+          /\.(ico|jpg|jpeg|png|gif|webp|bmp|html|htm|js|mjs|css|txt|woff2?)(\?|$)/i.test(cur.pathname + cur.search);
+        const isMisleadingCt = /^(text\/|image\/|application\/(javascript|x-javascript))/i.test(rawCt);
+        if (isDisguisedSegment && isMisleadingCt) {
+          respHeaders['Content-Type'] = 'video/mp2t';
+        } else if (rawCt) {
+          respHeaders['Content-Type'] = rawCt;
+        }
         if (upRes.headers['content-length']) respHeaders['Content-Length'] = upRes.headers['content-length'];
         if (upRes.headers['content-range']) respHeaders['Content-Range'] = upRes.headers['content-range'];
         if (upRes.headers['accept-ranges']) respHeaders['Accept-Ranges'] = upRes.headers['accept-ranges'];

@@ -61,9 +61,9 @@
     {
       id: 'vidnest_ani_sub',
       label: 'Vidnest Anime (Original SUB)',
-      origin: 'https://vidnest.fun/',
+      origin: 'https://vidnest.org/',
       animeOnly: true,
-      animeUrl: (anilistId, ep = 1) => `https://vidnest.fun/anime/${anilistId}/${ep}/sub`,
+      animeUrl: (anilistId, ep = 1) => `https://vidnest.org/anime/${anilistId}/${ep}/sub`,
     },
     {
       id: 'megaplay_dub',
@@ -75,9 +75,9 @@
     {
       id: 'vidnest_ani_dub',
       label: 'Vidnest Anime (DUB)',
-      origin: 'https://vidnest.fun/',
+      origin: 'https://vidnest.org/',
       animeOnly: true,
-      animeUrl: (anilistId, ep = 1) => `https://vidnest.fun/anime/${anilistId}/${ep}/dub`,
+      animeUrl: (anilistId, ep = 1) => `https://vidnest.org/anime/${anilistId}/${ep}/dub`,
     },
     {
       id: 'kuhi_sub',
@@ -136,9 +136,9 @@
     {
       id: 'vidnest',
       label: 'Vidnest',
-      origin: 'https://vidnest.fun/',
-      movie: (id) => `https://vidnest.fun/movie/${id}`,
-      tv: (id, s, e) => `https://vidnest.fun/tv/${id}/${s}/${e}`,
+      origin: 'https://vidnest.org/',
+      movie: (id) => `https://vidnest.org/movie/${id}`,
+      tv: (id, s, e) => `https://vidnest.org/tv/${id}/${s}/${e}`,
     },
     {
       id: 'vidlink',
@@ -543,8 +543,10 @@
     const res = await fetch(fullUrl, reqOpts);
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && data.requireAuth && !url.includes('/api/auth/login')) {
-      setAuthToken('');
-      showAuthGate();
+      if (!window.plasmaCloud?.enabled) {
+        setAuthToken('');
+        showAuthGate();
+      }
       throw new Error(data.error || 'Sessão expirada.');
     }
     if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);
@@ -718,9 +720,9 @@
       const all = JSON.parse(localStorage.getItem('plasma_harvest_cache') || '{}');
       all[key] = { url: entry.url, referer: entry.referer || '', srvId: state.player.serverId, ts: Date.now() };
       const keys = Object.keys(all);
-      if (keys.length > 20) {
+      if (keys.length > 80) {
         keys.sort((x, y) => (all[x].ts || 0) - (all[y].ts || 0));
-        for (const k of keys.slice(0, keys.length - 20)) delete all[k];
+        for (const k of keys.slice(0, keys.length - 80)) delete all[k];
       }
       localStorage.setItem('plasma_harvest_cache', JSON.stringify(all));
     } catch {}
@@ -732,11 +734,80 @@
     } catch {}
   }
 
+  // ===== Controle Kuhi inteligente: vencedor rápido + fila sequencial + hover sob demanda =====
+  const kuhiWinnerProvider = new Map(); // anilistId -> { provider, elapsedMs, ts }
+  const KUHI_WINNER_TTL_MS = 60 * 60 * 1000;
+  function rememberKuhiProvider(anilistId, provider, elapsedMs) {
+    const id = Number(anilistId);
+    const prov = String(provider || '').trim().toLowerCase();
+    // Só lembra se o provedor respondeu rápido (<=20s), evitando travar saltos num provedor lento
+    if (!id || !prov || Number(elapsedMs) > 20000) return;
+    kuhiWinnerProvider.set(id, { provider: prov, elapsedMs: Number(elapsedMs) || 0, ts: Date.now() });
+    if (kuhiWinnerProvider.size > 60) {
+      const oldest = kuhiWinnerProvider.keys().next().value;
+      if (oldest !== undefined) kuhiWinnerProvider.delete(oldest);
+    }
+  }
+  function getKuhiPreferredProvider(anilistId) {
+    const hit = kuhiWinnerProvider.get(Number(anilistId));
+    if (hit && Date.now() - hit.ts < KUHI_WINNER_TTL_MS) return hit.provider;
+    return '';
+  }
+  function buildKuhiExtractUrl(anilistId, ep, type) {
+    const pref = getKuhiPreferredProvider(anilistId);
+    return `${getApiBase()}/api/kuhi/anime/extract/${Number(anilistId)}?e=${Number(ep)}&type=${encodeURIComponent(type)}${pref ? `&provider=${encodeURIComponent(pref)}` : ''}`;
+  }
+  function cancelKuhiPrefetch({ clearHover = false } = {}) {
+    state.player.kuhiPrefetchGen = (state.player.kuhiPrefetchGen || 0) + 1;
+    if (state.player.kuhiPrefetchAbort) {
+      try { state.player.kuhiPrefetchAbort.abort(); } catch {}
+      state.player.kuhiPrefetchAbort = null;
+    }
+    if (clearHover && state.player.kuhiHoverTimer) {
+      clearTimeout(state.player.kuhiHoverTimer);
+      state.player.kuhiHoverTimer = null;
+    }
+  }
+  async function prefetchKuhiEpisodeNow(epNum) {
+    const it = state.player.item;
+    const def = EMBED_SERVERS.find((s5) => s5.id === state.player.serverId);
+    if (!it || !def?.direct || !Number(it.anilistId) || !epNum) return;
+    const baseSeas = state.player.season || 1;
+    const key = `${it.tmdbId}:tv:${baseSeas}:${epNum}`;
+    if (harvestCacheGet(key) || epNum === state.player.episode) return;
+    // Pausa a fila de fundo para dar prioridade total ao episódio em hover/foco
+    cancelKuhiPrefetch();
+    const myGen = state.player.kuhiPrefetchGen;
+    const ctrl = new AbortController();
+    state.player.kuhiPrefetchAbort = ctrl;
+    const tt = def.kuhiType || 'sub';
+    try {
+      const t0 = Date.now();
+      const timeoutId = setTimeout(() => { try { ctrl.abort(); } catch {} }, 45000);
+      const r = await fetch(buildKuhiExtractUrl(it.anilistId, epNum, tt), { signal: ctrl.signal });
+      clearTimeout(timeoutId);
+      if (!r.ok || state.player.kuhiPrefetchGen !== myGen) return;
+      const d = await r.json();
+      const st0 = pickPlayableKuhiStream(d.streams);
+      if (st0) {
+        rememberKuhiProvider(it.anilistId, d.provider, Date.now() - t0);
+        harvestCacheSet(key, { url: st0.url, referer: st0.referer || 'https://megaplay.buzz/' });
+      }
+    } catch {} finally {
+      if (state.player.kuhiPrefetchAbort === ctrl) state.player.kuhiPrefetchAbort = null;
+      // Retoma a fila sequencial se o usuário não clicou/trocou de episódio
+      if (state.player.open && state.player.kind === 'native' && state.player.kuhiPrefetchGen === myGen) {
+        scheduleNextEpisodePrefetch();
+      }
+    }
+  }
+
   // ===== Pré-carregar o próximo episódio em background (enquanto o atual toca) =====
   function scheduleNextEpisodePrefetch() {
     try {
       (state.player.prefetchTimers || []).forEach((t) => clearTimeout(t));
       state.player.prefetchTimers = [];
+      cancelKuhiPrefetch();
       const it = state.player.item;
       if (!it || it.type !== 'tv' || !state.player.serverId) return;
       const baseSeas = state.player.season || 1;
@@ -747,23 +818,66 @@
       function baseEp() { return state.player.episode || 1; }
 
       if (def.direct) {
-        // KUHI (fonte direta): pré-extrai A TEMPORADA INTEIRA pela API — abrir qualquer episódio vira instantâneo
+        // KUHI: temporada inteira em FILA SEQUENCIAL (1 por vez), só começa depois do vídeo atual estar tocando
         const tt = def.kuhiType || 'sub';
-        const queue = eps.filter((ep) => !harvestCacheGet(`${it.tmdbId}:tv:${baseSeas}:${ep}`));
-        queue.forEach((ep, i) => {
+        const curEp = baseEp();
+        const ordered = [...eps.filter((ep) => ep > curEp), ...eps.filter((ep) => ep < curEp)];
+        const queue = ordered.filter((ep) => !harvestCacheGet(`${it.tmdbId}:tv:${baseSeas}:${ep}`));
+        if (!queue.length) return;
+        const myGen = state.player.kuhiPrefetchGen;
+        const stillValid = () =>
+          state.player.open &&
+          state.player.kind === 'native' &&
+          state.player.item?.tmdbId === it.tmdbId &&
+          state.player.season === baseSeas &&
+          state.player.kuhiPrefetchGen === myGen;
+
+        const runSeq = async (idx) => {
+          if (idx >= queue.length || !stillValid()) return;
+          const ep = queue[idx];
           const key = `${it.tmdbId}:tv:${baseSeas}:${ep}`;
-          const t = setTimeout(async () => {
+          if (!harvestCacheGet(key)) {
+            const ctrl = new AbortController();
+            state.player.kuhiPrefetchAbort = ctrl;
             try {
-              if (!state.player.open || state.player.kind !== 'native') return;
-              if (state.player.item?.tmdbId !== it.tmdbId || state.player.season !== baseSeas) return;
-              if (harvestCacheGet(key)) return;
-              const d = await (await fetch(`${getApiBase()}/api/kuhi/anime/extract/${Number(it.anilistId)}?e=${ep}&type=${tt}`, { signal: AbortSignal.timeout(45000) })).json();
-              const st0 = (d.streams || []).find((x) => x.url);
-              if (st0) harvestCacheSet(key, { url: st0.url, referer: st0.referer || 'https://flixcloud.cc/' });
-            } catch {}
-          }, 8000 + i * 2500);
-          (state.player.prefetchTimers = state.player.prefetchTimers || []).push(t);
-        });
+              const t0 = Date.now();
+              const timeoutId = setTimeout(() => { try { ctrl.abort(); } catch {} }, 45000);
+              const r = await fetch(buildKuhiExtractUrl(it.anilistId, ep, tt), { signal: ctrl.signal });
+              clearTimeout(timeoutId);
+              if (r.ok && stillValid()) {
+                const d = await r.json();
+                const st0 = pickPlayableKuhiStream(d.streams);
+                if (st0) {
+                  rememberKuhiProvider(it.anilistId, d.provider, Date.now() - t0);
+                  harvestCacheSet(key, { url: st0.url, referer: st0.referer || 'https://megaplay.buzz/' });
+                }
+              }
+            } catch {} finally {
+              if (state.player.kuhiPrefetchAbort === ctrl) state.player.kuhiPrefetchAbort = null;
+            }
+          }
+          if (!stillValid()) return;
+          const tNext = setTimeout(() => runSeq(idx + 1), 1500);
+          (state.player.prefetchTimers = state.player.prefetchTimers || []).push(tNext);
+        };
+
+        const startWhenPlaying = () => {
+          if (!stillValid()) return;
+          const t0 = setTimeout(() => runSeq(0), 2500);
+          (state.player.prefetchTimers = state.player.prefetchTimers || []).push(t0);
+        };
+        const vid = state.player.nativeVideoEl;
+        if (vid && !(vid.readyState >= 3 && !vid.paused)) {
+          const onPlay = () => { startWhenPlaying(); };
+          vid.addEventListener('playing', onPlay, { once: true });
+          const tFallback = setTimeout(() => {
+            vid.removeEventListener('playing', onPlay);
+            if (stillValid() && vid.currentTime >= 0) startWhenPlaying();
+          }, 12000);
+          (state.player.prefetchTimers = state.player.prefetchTimers || []).push(tFallback);
+        } else {
+          startWhenPlaying();
+        }
         return;
       }
 
@@ -1254,6 +1368,7 @@
 
   function stopHarvestSession({ clearSlot = true } = {}) {
     state.player.harvestActive = false;
+    cancelKuhiPrefetch({ clearHover: true });
     if (state.player.harvestTimer) {
       clearTimeout(state.player.harvestTimer);
       state.player.harvestTimer = null;
@@ -1271,12 +1386,23 @@
     if (clearSlot && hasAndroidHarvester()) {
       try { window.PlasmaAndroidApp.stopHarvest(); } catch {}
     }
-    if (clearSlot && state.player.harvestWebviewEl) {
+    if (clearSlot) {
+      // Remove TODOS os webviews da corrida paralela (antes só removia o último e os outros tocavam áudio fantasma!)
       try {
-        state.player.harvestWebviewEl.setAttribute('src', 'about:blank');
-        state.player.harvestWebviewEl.remove();
+        const slot = $('playerHarvesterSlot');
+        if (slot) {
+          slot.querySelectorAll('webview').forEach((w) => {
+            try { w.setAttribute('src', 'about:blank'); w.remove(); } catch {}
+          });
+        }
       } catch {}
-      state.player.harvestWebviewEl = null;
+      if (state.player.harvestWebviewEl) {
+        try {
+          state.player.harvestWebviewEl.setAttribute('src', 'about:blank');
+          state.player.harvestWebviewEl.remove();
+        } catch {}
+        state.player.harvestWebviewEl = null;
+      }
     }
   }
 
@@ -1546,8 +1672,8 @@
   }
 
   const ANIME_LANG_SERVERS = {
-    ja: ['kuhi_sub', 'vidnest_ani_sub'],
-    en: ['kuhi_dub', 'vidnest_ani_dub'],
+    ja: ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'],
+    en: ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'],
   };
 
   // O servidor dedicado do idioma já está ativo e o stream é muxado (faixa única)? => idioma já satisfeito
@@ -1708,7 +1834,7 @@
     const matrixFirst = matrixLangsFor(as.langCode).filter((id) => !as.tried.has(id) && id !== state.player.serverId && available.some((s) => s.id === id));
     const ordered = matrixFirst.slice();
     if (Number(state.player.item?.anilistId) > 0) {
-      const aniFirst = as.langCode === 'ja' ? ['kuhi_sub', 'vidnest_ani_sub'] : as.langCode === 'en' ? ['kuhi_dub', 'vidnest_ani_dub'] : [];
+      const aniFirst = as.langCode === 'ja' ? ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'] : as.langCode === 'en' ? ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'] : [];
       for (const id of aniFirst) {
         if (available.some((s) => s.id === id)) ordered.push(id);
       }
@@ -1827,12 +1953,26 @@
     return (e.ok / total) * 0.7 + recency * 0.3;
   }
 
+  function pickHttpEmbedFallbackId(item = state.player.item) {
+    const avail = getServersForItem(item).filter((s) => !s.direct);
+    const hasAniList = Number(item?.anilistId) > 0;
+    const pref = hasAniList ? ['vidnest_ani_sub', 'megaplay_sub', 'vidsrc', 'vidfast'] : ['vidsrc', 'vidfast', 'vidlink'];
+    for (const id of pref) {
+      if (avail.some((s) => s.id === id)) return id;
+    }
+    return avail[0]?.id || 'vidsrc';
+  }
+
   function orderedHarvestServers() {
     const available = getServersForItem(state.player.item);
     const ordered = [];
     const hasAniList = Boolean(state.player.item && Number(state.player.item.anilistId) > 0);
     if (hasAniList) {
-      for (const id of ['kuhi_sub', 'vidnest_ani_sub']) {
+      const prefLang = getTitleAudioPref(state.player.item);
+      const aniOrder = prefLang === 'en'
+        ? ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub']
+        : ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'];
+      for (const id of aniOrder) {
         if (available.some((s) => s.id === id)) ordered.push(id);
       }
     }
@@ -1864,7 +2004,13 @@
       destroyHlsInstance();
       toast('Player próprio indisponível nos servidores — abrindo player do servidor');
       if (!state.currentProfile?.is_kids) toast('Dica: títulos assim costumam estar no 🧲 Torrent (com legendas inclusas)');
-      const fallbackUrl = buildEmbedUrl(state.player.serverId, state.player.item, state.player.season, state.player.episode);
+      const curDef = EMBED_SERVERS.find((s) => s.id === state.player.serverId);
+      const fbId = curDef?.direct ? pickHttpEmbedFallbackId(state.player.item) : state.player.serverId;
+      if (fbId !== state.player.serverId) {
+        state.player.serverId = fbId;
+        paintPlayerServers(cachedExtraRepos);
+      }
+      const fallbackUrl = buildEmbedUrl(fbId, state.player.item, state.player.season, state.player.episode);
       navigatePlayerToEmbed(fallbackUrl);
       return false;
     }
@@ -2095,11 +2241,27 @@
     return true;
   }
 
+  // Seleciona apenas streams realmente reproduzíveis no <video>/hls.js (nunca páginas HTML "embed")
+  function pickPlayableKuhiStream(streams) {
+    const list = Array.isArray(streams) ? streams.filter((x) => x && x.url && String(x.type || '').toLowerCase() !== 'embed') : [];
+    const isHls = (x) => String(x.type || '').toLowerCase() === 'hls' || /\.m3u8(\?|$|#)/i.test(String(x.url));
+    const isDirectVideo = (x) => /\.(mp4|webm|m4v)(\?|$|#)/i.test(String(x.url));
+    return (
+      list.find((x) => x.isActive && isHls(x)) ||
+      list.find(isHls) ||
+      list.find((x) => x.isActive && isDirectVideo(x)) ||
+      list.find(isDirectVideo) ||
+      null
+    );
+  }
+
   async function playKuhiDirect(srvDef, statusNote = '') {
     const anilistId = Number(state.player.item?.anilistId);
     if (!anilistId) return false;
     const ep = state.player.episode || 1;
     const t = srvDef.kuhiType || 'sub';
+    // Cancela qualquer pré-carregamento em andamento para priorizar totalmente o episódio atual
+    cancelKuhiPrefetch({ clearHover: true });
     // Overlay de feedback: o provider-race frio pode levar 15-40s — usuário precisa saber que está trabalhando
     const overlayShow = (msg) => {
       try {
@@ -2122,21 +2284,28 @@
     const overlayHide = () => { try { document.getElementById('kuhiLoadOverlay')?.remove(); } catch {} };
     try {
       overlayShow(`Consultando servidores de anime (Kuhi)…${statusNote ? ` ${statusNote}` : ''}`);
-      // 1ª tentativa: provider-race fria (pode ser lenta). 2ª: cache quente do Kuhi, quase instantânea
-      const grab = async (type) => {
-        const r = await fetch(`${getApiBase()}/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${type}`, { signal: AbortSignal.timeout(60000) });
+      // 1ª tentativa: tenta primeiro o provedor vencedor rápido (se houver). Só repete em erro transitório de rede/502.
+      const grab = async (type, timeoutMs = 45000) => {
+        const t0 = Date.now();
+        const r = await fetch(buildKuhiExtractUrl(anilistId, ep, type), { signal: AbortSignal.timeout(timeoutMs) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
-        const st = (d.streams || []).find((x) => x.url) || null;
-        if (!st) throw new Error('sem streams');
+        const st = pickPlayableKuhiStream(d.streams);
+        if (!st) {
+          const err = new Error('sem streams');
+          err.noStreams = true;
+          throw err;
+        }
+        rememberKuhiProvider(anilistId, d.provider, Date.now() - t0);
         return { d, st };
       };
       let data, stream;
       try {
-        ({ d: data, st: stream } = await grab(t));
+        ({ d: data, st: stream } = await grab(t, 45000));
       } catch (e1) {
+        if (e1?.noStreams) throw e1;
         overlayShow(`Provedores de anime demoraram — tentando de novo (Kuhi)…`);
-        ({ d: data, st: stream } = await grab(t)); // retry: cache do provider agora quente
+        ({ d: data, st: stream } = await grab(t, 30000));
       }
       console.log(`[Plasma Kuhi] ${srvDef.id} ep${ep}: provider=${data.provider} ${stream.url.slice(0, 90)}`);
       // Legendas nativas do Kuhi (.ass/.srt) convertidas p/ VTT via proxy
@@ -2172,20 +2341,12 @@
       return true;
     } catch (e) {
       console.warn('[Plasma Kuhi] falhou:', e.message || e);
-      // Última cartucho do Kuhi: tentar o outro tipo (sub<->dub) — o título costuma ter os dois
-      const alt = t === 'sub' ? 'dub' : 'sub';
-      if (!state.player.kuhiAltTried) {
-        state.player.kuhiAltTried = true;
-        try {
-          overlayShow(`Tentando faixa alternativa no Kuhi (${alt.toUpperCase()})…`);
-          const altSrv = { ...srvDef, kuhiType: alt };
-          const ok = await playKuhiDirectCore(altSrv, '');
-          if (ok) return true;
-        } catch {}
-      }
       overlayHide();
       state.player.harvestTried.add(state.player.serverId);
-      return tryNextHarvestServer(`Kuhi (${t}) sem stream`);
+      // Não troca silenciosamente de SUB (japonês) -> DUB (inglês) antes de tentar os outros servidores japoneses dedicados!
+      const next = tryNextHarvestServer(`Kuhi (${t}) sem stream`);
+      if (next) return true;
+      return false;
     }
   }
 
@@ -2195,11 +2356,13 @@
     if (!anilistId) return false;
     const ep = state.player.episode || 1;
     const t = srvDef.kuhiType || 'sub';
-    const r = await fetch(`${getApiBase()}/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${t}`, { signal: AbortSignal.timeout(60000) });
+    const t0 = Date.now();
+    const r = await fetch(buildKuhiExtractUrl(anilistId, ep, t), { signal: AbortSignal.timeout(30000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const data = await r.json();
-    const stream = (data.streams || []).find((x) => x.url) || null;
+    const stream = pickPlayableKuhiStream(data.streams);
     if (!stream) throw new Error('sem streams');
+    rememberKuhiProvider(anilistId, data.provider, Date.now() - t0);
     const pseudoUrl = srvDef.animeUrl(anilistId, ep);
     const played = playHarvestedM3u8({ url: stream.url, referer: stream.referer || 'https://flixcloud.cc/' }, pseudoUrl);
     if (!played) throw new Error('playback falhou');
@@ -2344,6 +2507,7 @@
         if (winner) {
           state.player.serverId = winner.id;
           srvStatBump(winner.id, true);
+          paintPlayerServers(cachedExtraRepos);
         }
         playHarvestedM3u8(entry, cleanUrl);
       }
@@ -2368,12 +2532,24 @@
       const ordered = orderedHarvestServers()
         .filter((id) => !state.player.harvestTried.has(id))
         .filter((id) => !(EMBED_SERVERS.find((s3) => s3.id === id) || {}).direct); // kuhi é fonte direta, não webview
-      const batch = ordered.slice(0, 3);
+      // Para animes com servidores dedicados (SUB ou DUB), corre APENAS eles primeiro — evita que vidfast/vidlink (inglês) vençam a corrida!
+      const prefLang = getTitleAudioPref(it0);
+      const animeDedicatedPool = Number(it0?.anilistId) > 0
+        ? (prefLang === 'en' ? ['vidnest_ani_dub', 'megaplay_dub'] : ['vidnest_ani_sub', 'megaplay_sub'])
+        : [];
+      const untriedDedicated = ordered.filter((id) => animeDedicatedPool.includes(id));
+      const batch = (untriedDedicated.length ? untriedDedicated : ordered).slice(0, 3);
       if (!batch.length) {
         stopHarvestSession({ clearSlot: true });
         toast('Player próprio indisponível nos servidores — abrindo player do servidor');
         if (!state.currentProfile?.is_kids) toast('Dica: títulos assim costumam estar no 🧲 Torrent (com legendas inclusas)');
-        const fbUrl = buildEmbedUrl(state.player.serverId, state.player.item, state.player.season, state.player.episode);
+        const curDef = EMBED_SERVERS.find((s) => s.id === state.player.serverId);
+        const fbId = curDef?.direct ? pickHttpEmbedFallbackId(state.player.item) : state.player.serverId;
+        if (fbId !== state.player.serverId) {
+          state.player.serverId = fbId;
+          paintPlayerServers(cachedExtraRepos);
+        }
+        const fbUrl = buildEmbedUrl(fbId, state.player.item, state.player.season, state.player.episode);
         return navigatePlayerToEmbed(fbUrl);
       }
       batch.forEach((id) => state.player.harvestTried.add(id));
@@ -2613,8 +2789,16 @@
   }
 
   async function navigatePlayerToEmbed(url) {
-    const cleanUrl = String(url || '').trim();
+    let cleanUrl = String(url || '').trim();
     if (!cleanUrl) return;
+    // Proteção definitiva: nunca tenta abrir pseudo-URL kuhi:// num <webview>/<iframe> (evita tela preta!)
+    if (/^kuhi:\/\//i.test(cleanUrl)) {
+      const fbId = pickHttpEmbedFallbackId(state.player.item);
+      state.player.serverId = fbId;
+      paintPlayerServers(cachedExtraRepos);
+      cleanUrl = buildEmbedUrl(fbId, state.player.item, state.player.season, state.player.episode);
+      if (!/^https?:\/\//i.test(cleanUrl)) return;
+    }
 
     stopHarvestSession({ clearSlot: true });
     destroyHlsInstance();
@@ -3374,8 +3558,10 @@
           </button>`);
       });
     }
-    if (state.player.open && state.player.nativeAudioTracks.length <= 1) {
-      blocks.push('<div class="muted small" style="padding:6px 12px 2px; line-height:1.4;">Este stream tem o áudio "muxado" (faixa única). Clicar num idioma abaixo troca automaticamente para o servidor que fala esse idioma.</div>');
+    if (state.player.open && state.player.nativeAudioTracks.length > 1) {
+      blocks.push('<div class="muted small" style="padding:4px 12px 2px; line-height:1.4; color:#6ee7b7;">Multi-áudio: troca instantânea neste stream, sem mudar de servidor.</div>');
+    } else if (state.player.open && state.player.nativeAudioTracks.length <= 1) {
+      blocks.push('<div class="muted small" style="padding:6px 12px 2px; line-height:1.4;">Este stream tem áudio único. Clicar em outro idioma busca automaticamente a melhor fonte (sem abrir Servidores).</div>');
     }
     blocks.push('<div class="track-section-label">Preferência de idioma</div>');
 
@@ -3473,6 +3659,7 @@
           if (lang.code === 'auto') {
             cancelAudioLanguageSearch();
             hls.audioTrack = 0;
+            rememberPreferredAudioTrack(hls, 0);
             state.player.activeAudioLabel = hls.audioTracks[0]?.name || 'Original';
             renderAudioPopover();
             toast(`Áudio: ${state.player.activeAudioLabel}`, 'success');
@@ -3482,6 +3669,7 @@
           if (targetIdx >= 0) {
             cancelAudioLanguageSearch();
             hls.audioTrack = targetIdx;
+            rememberPreferredAudioTrack(hls, targetIdx);
             state.player.activeAudioKey = `native:hls:${targetIdx}`;
             state.player.activeAudioLabel = hls.audioTracks[targetIdx].name || lang.label;
             saveTitleAudioPref(state.player.item, lang.code);
@@ -3490,7 +3678,8 @@
             return;
           }
           // TROCA DIRETA: animes têm servidor dedicado por idioma (áudio muxado no stream)
-          const animeHosts = (ANIME_LANG_SERVERS[lang.code] || []).filter((id) => getServersForItem(state.player.item).includes(id));
+          const availServerIds = getServersForItem(state.player.item).map((s) => s.id || s);
+          const animeHosts = (ANIME_LANG_SERVERS[lang.code] || []).filter((id) => availServerIds.includes(id));
           if (animeHosts.length) {
             cancelAudioLanguageSearch();
             if (animeHosts.includes(state.player.serverId)) {
@@ -4426,9 +4615,26 @@
       .join('');
 
     list.querySelectorAll('[data-ep-pick]').forEach((btn) => {
+      const epNum = Number(btn.dataset.epPick);
+      const scheduleHover = () => {
+        if (state.player.kuhiHoverTimer) clearTimeout(state.player.kuhiHoverTimer);
+        state.player.kuhiHoverTimer = setTimeout(() => {
+          prefetchKuhiEpisodeNow(epNum);
+        }, 220);
+      };
+      const cancelHover = () => {
+        if (state.player.kuhiHoverTimer) {
+          clearTimeout(state.player.kuhiHoverTimer);
+          state.player.kuhiHoverTimer = null;
+        }
+      };
+      btn.addEventListener('mouseenter', scheduleHover);
+      btn.addEventListener('focus', scheduleHover);
+      btn.addEventListener('mouseleave', cancelHover);
+      btn.addEventListener('blur', cancelHover);
       btn.onclick = () => {
+        cancelKuhiPrefetch({ clearHover: true });
         try { flushWatchProgress(); } catch {}
-        const epNum = Number(btn.dataset.epPick);
         state.player.episode = epNum;
         state.player.triedServers = new Set([state.player.serverId]);
         const epInput = $('onlineEpisodeNum');
@@ -4442,15 +4648,21 @@
     });
   }
 
-  const tmdbToAniListCache = new Map();
+  const tmdbToAniListCache = new Map(); // cacheKey -> { id, ts }
+  const ANILIST_MISS_TTL_MS = 2 * 60 * 1000;
   async function resolveTmdbAnimeToAniList(item) {
     if (!item || Number(item.anilistId) > 0) return item;
     const cacheKey = `${item.type || 'tv'}:${item.tmdbId || item.title}`;
     if (tmdbToAniListCache.has(cacheKey)) {
       const hit = tmdbToAniListCache.get(cacheKey);
-      if (hit) item.anilistId = hit;
-      return item;
+      if (hit && hit.id > 0) {
+        item.anilistId = hit.id;
+        return item;
+      }
+      if (hit && Date.now() - hit.ts < ANILIST_MISS_TTL_MS) return item;
+      tmdbToAniListCache.delete(cacheKey);
     }
+    let hadNetworkError = false;
     const candidates = [item.originalTitle, item.title].map((s) => String(s || '').trim()).filter(Boolean);
     const wantedYear = Number(String(item.year || '').slice(0, 4)) || 0;
     for (const q of candidates) {
@@ -4469,7 +4681,7 @@
             variables: { search: q },
           }),
         });
-        if (!res.ok) continue;
+        if (!res.ok) { hadNetworkError = true; continue; }
         const json = await res.json();
         const list = json?.data?.Page?.media || [];
         if (!list.length) continue;
@@ -4480,13 +4692,13 @@
           list[0];
         if (match?.id) {
           item.anilistId = Number(match.id);
-          tmdbToAniListCache.set(cacheKey, item.anilistId);
+          tmdbToAniListCache.set(cacheKey, { id: item.anilistId, ts: Date.now() });
           console.log(`[Plasma AniList] Resolvido "${item.title}" -> anilistId=${item.anilistId}`);
           return item;
         }
-      } catch {}
+      } catch { hadNetworkError = true; }
     }
-    tmdbToAniListCache.set(cacheKey, 0);
+    if (!hadNetworkError) tmdbToAniListCache.set(cacheKey, { id: 0, ts: Date.now() });
     return item;
   }
 
