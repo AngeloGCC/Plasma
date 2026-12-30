@@ -4272,6 +4272,33 @@
         </div>`
       : '';
 
+    const relatedList = (d.related || []).filter((it) => !isTitleHidden(it)).slice(0, 18);
+    const relatedHtml = relatedList.length
+      ? `
+        <div class="related-section">
+          <div class="related-head">
+            <h4>Relacionados${d.collection?.name ? ` · <span class="muted">${esc(d.collection.name)}</span>` : ''}</h4>
+          </div>
+          <div class="related-strip">
+            ${relatedList
+              .map((it, idx) => {
+                const reason = it.relatedReason ? `<span class="related-badge">${esc(it.relatedReason)}</span>` : '';
+                const yr = String(it.year || '').slice(0, 4);
+                return `
+                  <button type="button" class="related-card" data-related-idx="${idx}" title="${esc(it.title)}">
+                    <div class="related-poster-wrap">
+                      ${it.poster ? `<img class="related-poster" src="${esc(it.poster)}" loading="lazy" alt="${esc(it.title)}" />` : '<div class="related-poster related-poster-empty">🎬</div>'}
+                      ${reason}
+                    </div>
+                    <span class="related-title">${esc(it.title)}</span>
+                    ${yr || it.rating ? `<span class="related-meta">${esc(yr)}${it.rating ? `${yr ? ' · ' : ''}★ ${Number(it.rating).toFixed(1)}` : ''}</span>` : ''}
+                  </button>`;
+              })
+              .join('')}
+          </div>
+        </div>`
+      : '';
+
     box.innerHTML = `
       <div class="media-info-top">
         ${d.poster ? `<img class="media-info-poster" src="${esc(d.poster)}" alt="${esc(d.title)}" />` : ''}
@@ -4298,6 +4325,7 @@
               ? `<div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
                   <button type="button" class="btn btn-glass btn-sm" id="btnInfoFav">${isInFavorites(d) ? '❤️ Favorito' : '🤍 Favoritar'}</button>
                   <button type="button" class="btn btn-glass btn-sm" id="btnInfoWaitlist">${isInWaitlist(d) ? '🔔 Na Lista de Espera' : '🔔 Lista de Espera'}</button>
+                  <button type="button" class="btn btn-glass btn-sm" id="btnInfoHide" title="Remove das recomendações deste perfil">${isTitleHidden(d) ? '👁️ Mostrar novamente' : '🚫 Não tenho interesse'}</button>
                   <label class="user-rating-box" title="Sua nota pessoal de 0.0 a 5.0 (aceita decimais como 4.5 ou 4.9)">
                     <span>⭐ Sua nota (0–5):</span>
                     <input id="inputUserRating" type="number" min="0" max="5" step="0.1" value="${getUserRatingFor(d) || ''}" placeholder="4.5" />
@@ -4316,20 +4344,37 @@
         </div>
       </div>
       ${castHtml}
+      ${relatedHtml}
     `;
 
     const favBtn = $('btnInfoFav');
-    if (favBtn) favBtn.onclick = () => toggleFavorite(d);
+    if (favBtn) favBtn.onclick = async () => { await toggleFavorite(d); refreshRecommendationsBackground(); };
     const waitBtn = $('btnInfoWaitlist');
     if (waitBtn) waitBtn.onclick = () => toggleWaitlist(d);
+    const hideBtn = $('btnInfoHide');
+    if (hideBtn) {
+      hideBtn.onclick = async () => {
+        await toggleTitleFlag(d, 'hidden');
+        hideBtn.textContent = isTitleHidden(d) ? '👁️ Mostrar novamente' : '🚫 Não tenho interesse';
+        refreshRecommendationsBackground();
+      };
+    }
     const rateBtn = $('btnSaveUserRating');
     if (rateBtn) {
       rateBtn.onclick = async () => {
         const score = Number($('inputUserRating').value);
         if (!Number.isFinite(score) || score < 0 || score > 5) return toast('Digite uma nota entre 0 e 5.');
         await saveUserRating(d, score);
+        refreshRecommendationsBackground();
       };
     }
+
+    box.querySelectorAll('[data-related-idx]').forEach((btn) => {
+      btn.onclick = () => {
+        const pick = relatedList[Number(btn.dataset.relatedIdx)];
+        if (pick) openOnlinePlayer(pick);
+      };
+    });
 
     box.querySelectorAll('[data-person-id]').forEach((btn) => {
       btn.onclick = () => {
@@ -4340,9 +4385,104 @@
     });
   }
 
+  const mediaDetailsCache = new Map(); // key -> { ts, data }
+  const anilistRelatedCache = new Map(); // anilistId -> { ts, items }
+  const DETAILS_CACHE_TTL_MS = 60 * 60 * 1000;
+
+  async function refreshRecommendationsBackground() {
+    try {
+      const recs = await api('/api/online/recommendations');
+      if (recs && (Array.isArray(recs.results) || Array.isArray(recs.shelves))) {
+        state.recommendations = recs;
+      }
+    } catch {}
+  }
+
+  async function fetchAniListRelated(anilistId) {
+    const id = Number(anilistId);
+    if (!id) return [];
+    const hit = anilistRelatedCache.get(id);
+    if (hit && Date.now() - hit.ts < DETAILS_CACHE_TTL_MS) return hit.items;
+    const REL_LABEL = {
+      SEQUEL: 'Sequência',
+      PREQUEL: 'Prequel',
+      SIDE_STORY: 'História paralela',
+      SPIN_OFF: 'Spin-off',
+      PARENT: 'Principal',
+    };
+    try {
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          query: `query ($id: Int) {
+            Media(id: $id, type: ANIME, isAdult: false) {
+              relations {
+                edges {
+                  relationType
+                  node {
+                    id type format isAdult seasonYear startDate { year } averageScore
+                    title { romaji english native }
+                    coverImage { extraLarge large }
+                  }
+                }
+              }
+              recommendations(page: 1, perPage: 10, sort: RATING_DESC) {
+                nodes {
+                  mediaRecommendation {
+                    id type format isAdult seasonYear startDate { year } averageScore
+                    title { romaji english native }
+                    coverImage { extraLarge large }
+                  }
+                }
+              }
+            }
+          }`,
+          variables: { id },
+        }),
+      });
+      if (!res.ok) return [];
+      const json = await res.json();
+      const media = json?.data?.Media;
+      if (!media) return [];
+      const out = [];
+      const seen = new Set([id]);
+      const pushNode = (n, reason) => {
+        if (!n || !n.id || n.type !== 'ANIME' || n.isAdult || seen.has(Number(n.id))) return;
+        const poster = n.coverImage?.extraLarge || n.coverImage?.large || '';
+        if (!poster) return;
+        seen.add(Number(n.id));
+        out.push({
+          source: 'anilist',
+          anilistId: Number(n.id),
+          tmdbId: 0,
+          type: n.format === 'MOVIE' ? 'movie' : 'tv',
+          title: n.title?.english || n.title?.romaji || n.title?.native || '',
+          originalTitle: n.title?.native || n.title?.romaji || '',
+          year: String(n.seasonYear || n.startDate?.year || ''),
+          poster,
+          rating: n.averageScore ? Number((n.averageScore / 10).toFixed(1)) : 0,
+          isAnime: true,
+          relatedReason: reason,
+        });
+      };
+      for (const e of media.relations?.edges || []) {
+        const lbl = REL_LABEL[e?.relationType];
+        if (lbl) pushNode(e.node, lbl);
+      }
+      for (const node of media.recommendations?.nodes || []) {
+        pushNode(node?.mediaRecommendation, 'AniList');
+      }
+      anilistRelatedCache.set(id, { ts: Date.now(), items: out.slice(0, 14) });
+      return out.slice(0, 14);
+    } catch {
+      return [];
+    }
+  }
+
   async function loadMediaDetailsForItem(item) {
     if (!item) return renderMediaInfoBox(null);
-    // Exibe dados básicos imediatamente enquanto busca detalhes + elenco completos do TMDB
+    // Exibe dados básicos imediatamente enquanto busca detalhes + elenco + relacionados
     renderMediaInfoBox({
       title: item.title,
       year: String(item.year || '').slice(0, 4),
@@ -4354,8 +4494,22 @@
     });
 
     if (!item.tmdbId) return;
+    const dKey = `${item.type || 'movie'}:${item.tmdbId}`;
     try {
-      const full = await api(`/api/online/details?type=${encodeURIComponent(item.type || 'movie')}&tmdbId=${item.tmdbId}`);
+      let full = null;
+      const cached = mediaDetailsCache.get(dKey);
+      if (cached && Date.now() - cached.ts < DETAILS_CACHE_TTL_MS) {
+        full = { ...cached.data };
+      } else {
+        full = await api(`/api/online/details?type=${encodeURIComponent(item.type || 'movie')}&tmdbId=${item.tmdbId}`);
+        if (full && full.tmdbId) {
+          mediaDetailsCache.set(dKey, { ts: Date.now(), data: full });
+          if (mediaDetailsCache.size > 60) {
+            const oldest = mediaDetailsCache.keys().next().value;
+            if (oldest !== undefined) mediaDetailsCache.delete(oldest);
+          }
+        }
+      }
       if (state.player.open && state.player.item?.tmdbId === item.tmdbId) {
         renderMediaInfoBox(full);
         if (!Number(item.anilistId) && Array.isArray(full.genreIds) && full.genreIds.includes(16) && ['ja', 'ko', 'zh'].includes(full.originalLanguage)) {
@@ -4364,6 +4518,16 @@
           await resolveTmdbAnimeToAniList(item);
           if (state.player.open && state.player.item?.tmdbId === item.tmdbId && Number(item.anilistId) > 0) {
             paintPlayerServers(cachedExtraRepos);
+          }
+        }
+        // Para animes, mescla relações/sequências e recomendações do AniList na frente dos relacionados do TMDB
+        if (Number(item.anilistId) > 0) {
+          const aniRel = await fetchAniListRelated(item.anilistId);
+          if (aniRel.length && state.player.open && state.player.item?.tmdbId === item.tmdbId) {
+            const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const existingTitles = new Set(aniRel.map((x) => norm(x.title)));
+            const merged = [...aniRel, ...(full.related || []).filter((x) => !existingTitles.has(norm(x.title)))].slice(0, 18);
+            renderMediaInfoBox({ ...full, related: merged });
           }
         }
       }
@@ -5911,21 +6075,25 @@
         </div>`);
     }
 
-    // Recomendações transparentes baseadas no histórico real deste perfil
-    if (state.recommendations?.results?.length) {
+    // Fileiras inteligentes multi-semente com motivo transparente (Para Você + por semente)
+    const recShelves = Array.isArray(state.recommendations?.shelves) && state.recommendations.shelves.length
+      ? state.recommendations.shelves
+      : state.recommendations?.results?.length
+        ? [{ title: 'Recomendado para você', reason: state.recommendations.reason || '', results: state.recommendations.results }]
+        : [];
+    for (const sh of recShelves) {
+      const visibleRecs = (sh.results || []).filter((it) => !isTitleHidden(it));
+      if (!visibleRecs.length) continue;
       htmlBlocks.push(`
         <div class="online-row">
           <div class="online-row-head">
-            <h3 class="online-row-title">Recomendado para você</h3>
-            <span class="muted small">${esc(state.recommendations.reason || '')}</span>
+            <h3 class="online-row-title">${esc(sh.title || 'Recomendado para você')}</h3>
+            ${sh.reason ? `<span class="muted small">${esc(sh.reason)}</span>` : ''}
           </div>
           <div class="online-row-wrap">
             <button type="button" class="row-nav-btn row-nav-left" data-row-scroll="-1" aria-label="Anterior">‹</button>
             <div class="online-row-scroll">
-              ${state.recommendations.results
-                .filter((it) => !isTitleHidden(it))
-                .map((it) => renderCardHtml(it, state.renderedItems.push(it) - 1))
-                .join('')}
+              ${visibleRecs.map((it) => renderCardHtml(it, state.renderedItems.push(it) - 1)).join('')}
             </div>
             <button type="button" class="row-nav-btn row-nav-right" data-row-scroll="1" aria-label="Próximo">›</button>
           </div>

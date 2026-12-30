@@ -1190,22 +1190,136 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       return { ok: true };
     }
 
-    // ---------- TMDB / ARCHIVE / SUBTITLES DIRECTO DO BROWSER (CORS NATIVO) ----------
+    // ---------- Recomendações Inteligentes Multi-Semente (Supabase + TMDB) ----------
     if (pathname === '/api/online/recommendations' && method === 'GET') {
-      const hist = await sbRest(`online_history?profile_id=eq.${profileId}&order=updated_at.desc&limit=1`).catch(() => []);
-      if (!hist || !hist[0]) return { reason: '', results: [] };
       try {
-        const kids = await getActiveKidsPolicy();
-        const d = await fetchTmdb(`${hist[0].media_type}/${hist[0].tmdb_id}/recommendations?page=1`);
-        return {
-          reason: `Porque você assistiu "${hist[0].title}"`,
-          results: (d.results || [])
-            .filter((r) => (r.poster_path || r.backdrop_path) && passesKidsItemFilter(r, hist[0].media_type, kids))
-            .slice(0, 18)
-            .map((r) => mapTmdbItem(r, hist[0].media_type)),
+        const [kids, histRows, favRows, ratingRows, watchRows, flagRows] = await Promise.all([
+          getActiveKidsPolicy(),
+          sbRest(`online_history?profile_id=eq.${profileId}&order=updated_at.desc&limit=20&select=tmdb_id,media_type,title,updated_at`).catch(() => []),
+          sbRest(`favorites?profile_id=eq.${profileId}&order=created_at.desc&limit=12&select=tmdb_id,media_type,title,created_at`).catch(() => []),
+          sbRest(`user_ratings?profile_id=eq.${profileId}&order=score.desc,updated_at.desc&limit=20&select=tmdb_id,media_type,score,updated_at`).catch(() => []),
+          sbRest(`online_watchlist?profile_id=eq.${profileId}&order=created_at.desc&limit=10&select=tmdb_id,media_type,title,created_at`).catch(() => []),
+          sbRest(`profile_title_flags?profile_id=eq.${profileId}&select=tmdb_id,media_type,flag`).catch(() => []),
+        ]);
+        const hiddenSet = new Set((flagRows || []).filter((r) => r.flag === 'hidden').map((r) => `${r.media_type}:${r.tmdb_id}`));
+        const watchedSet = new Set((flagRows || []).filter((r) => r.flag === 'watched').map((r) => `${r.media_type}:${r.tmdb_id}`));
+        const lowRatedSet = new Set((ratingRows || []).filter((r) => Number(r.score) > 0 && Number(r.score) <= 2.0).map((r) => `${r.media_type}:${r.tmdb_id}`));
+        const historySet = new Set((histRows || []).map((r) => `${r.media_type}:${r.tmdb_id}`));
+        const titleLookup = new Map();
+        [...(histRows || []), ...(favRows || []), ...(watchRows || [])].forEach((r) => {
+          if (r.title) titleLookup.set(`${r.media_type}:${r.tmdb_id}`, r.title);
+        });
+        const daysAgo = (iso) => {
+          const t = Date.parse(String(iso || ''));
+          return Number.isFinite(t) ? Math.max(0, (Date.now() - t) / 86400000) : 14;
         };
+        const seedMap = new Map();
+        const addSeed = (mtRaw, tmdbId, weight, sourceTag, title = '') => {
+          const id = Number(tmdbId);
+          if (!id) return;
+          const mt = mtRaw === 'tv' ? 'tv' : 'movie';
+          const k = `${mt}:${id}`;
+          if (lowRatedSet.has(k) || hiddenSet.has(k)) return;
+          const label = title || titleLookup.get(k) || '';
+          const cur = seedMap.get(k);
+          if (cur) {
+            cur.weight = Math.max(cur.weight, weight) + Math.min(cur.weight, weight) * 0.35;
+            if (!cur.title && label) cur.title = label;
+            if (sourceTag === 'rating' || (sourceTag === 'fav' && cur.sourceTag !== 'rating')) cur.sourceTag = sourceTag;
+          } else {
+            seedMap.set(k, { key: k, type: mt, tmdbId: id, weight, sourceTag, title: label });
+          }
+        };
+        (ratingRows || []).forEach((r) => {
+          const s = Number(r.score || 0);
+          if (s >= 4.0) addSeed(r.media_type, r.tmdb_id, s >= 4.5 ? 3.8 : 3.0, 'rating');
+        });
+        (favRows || []).forEach((r) => addSeed(r.media_type, r.tmdb_id, 3.2, 'fav', r.title));
+        (histRows || []).slice(0, 8).forEach((r) => addSeed(r.media_type, r.tmdb_id, 2.0 / (1 + daysAgo(r.updated_at) / 28), 'history', r.title));
+        (watchRows || []).slice(0, 6).forEach((r) => addSeed(r.media_type, r.tmdb_id, 1.2, 'watchlist', r.title));
+
+        const seeds = [...seedMap.values()].sort((a, b) => b.weight - a.weight).slice(0, 6);
+        if (!seeds.length) return { reason: '', results: [], shelves: [] };
+
+        const excludeKeys = new Set([...hiddenSet, ...watchedSet, ...historySet, ...lowRatedSet, ...seeds.map((s) => s.key)]);
+        const isAllowed = (r, mType) =>
+          Boolean(r && r.id && !r.adult && (r.poster_path || r.backdrop_path) && !excludeKeys.has(`${mType}:${r.id}`) && passesKidsItemFilter(r, mType, kids) && !isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`));
+
+        const fetches = await Promise.all(
+          seeds.map((s) => fetchTmdb(`${s.type}/${s.tmdbId}/recommendations?page=1`).then((d) => ({ seed: s, list: d.results || [] })).catch(() => ({ seed: s, list: [] })))
+        );
+        const genreCounts = new Map();
+        const langCounts = new Map();
+        for (const { seed, list } of fetches) {
+          for (const r of list.slice(0, 10)) {
+            (r.genre_ids || []).forEach((g) => genreCounts.set(Number(g), (genreCounts.get(Number(g)) || 0) + seed.weight));
+            const lg = String(r.original_language || '').toLowerCase();
+            if (lg) langCounts.set(lg, (langCounts.get(lg) || 0) + seed.weight);
+          }
+        }
+        const topGenres = new Set([...genreCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map((x) => x[0]));
+        const topLang = [...langCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+        const thisYear = new Date().getFullYear();
+
+        const candMap = new Map();
+        for (const { seed, list } of fetches) {
+          list.forEach((r, idx) => {
+            const mType = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : seed.type;
+            if (!isAllowed(r, mType)) return;
+            const k = `${mType}:${r.id}`;
+            const contrib = seed.weight * Math.max(0.4, 1 - idx * 0.03);
+            const cur = candMap.get(k);
+            if (cur) { cur.seedScore += contrib; cur.hits += 1; }
+            else {
+              const gMatch = (r.genre_ids || []).filter((g) => topGenres.has(Number(g))).length;
+              const lMatch = topLang && String(r.original_language || '').toLowerCase() === topLang ? 0.45 : 0;
+              const yr = Number(String(r.release_date || r.first_air_date || '').slice(0, 4)) || 0;
+              const qual = (Number(r.vote_average || 0) / 10) * Math.min(2.2, Math.log10((Number(r.vote_count || 0) || 1) + 1) * 0.65);
+              candMap.set(k, {
+                key: k, item: mapTmdbItem(r, mType), seedScore: contrib, hits: 1,
+                baseBonus: gMatch * 0.45 + lMatch + (yr >= thisYear - 5 ? 0.25 : 0) + qual,
+                prefix: String(r.title || r.name || '').toLowerCase().replace(/[:\-–—(].*$/, '').trim().slice(0, 14),
+              });
+            }
+          });
+        }
+        const sorted = [...candMap.values()].sort((a, b) => (b.seedScore + b.baseBonus + (b.hits - 1) * 1.4) - (a.seedScore + a.baseBonus + (a.hits - 1) * 1.4));
+        const prefixCount = new Map();
+        const mainResults = [];
+        const mainKeys = new Set();
+        for (const c of sorted) {
+          if (mainResults.length >= 18) break;
+          const p = c.prefix || c.key;
+          if (p.length >= 4 && (prefixCount.get(p) || 0) >= 2) continue;
+          prefixCount.set(p, (prefixCount.get(p) || 0) + 1);
+          mainResults.push(c.item);
+          mainKeys.add(c.key);
+        }
+        const mainReason = seeds.length > 1 ? `Baseado em ${seeds.length} títulos do seu perfil` : seeds[0].title ? `Porque você assistiu "${seeds[0].title}"` : 'Baseado no seu histórico';
+        const shelves = [];
+        if (mainResults.length) shelves.push({ title: 'Recomendado para você', reason: mainReason, results: mainResults });
+        const shelfLabel = (s) =>
+          s.sourceTag === 'rating' ? `Porque você avaliou bem "${s.title}"`
+            : s.sourceTag === 'fav' ? `Porque você favoritou "${s.title}"`
+              : s.sourceTag === 'watchlist' ? `Na vibe de "${s.title}" (Minha Lista)`
+                : `Porque você assistiu "${s.title}"`;
+        for (const { seed, list } of fetches) {
+          if (shelves.length >= 3) break;
+          if (!seed.title) continue;
+          const shelfItems = [];
+          for (const r of list) {
+            const mType = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : seed.type;
+            const k = `${mType}:${r.id}`;
+            if (!isAllowed(r, mType) || mainKeys.has(k)) continue;
+            shelfItems.push(mapTmdbItem(r, mType));
+            mainKeys.add(k);
+            if (shelfItems.length >= 14) break;
+          }
+          if (shelfItems.length >= 5) shelves.push({ title: shelfLabel(seed), reason: '', results: shelfItems });
+        }
+        return { reason: mainReason, results: mainResults, shelves };
       } catch {
-        return { reason: '', results: [] };
+        return { reason: '', results: [], shelves: [] };
       }
     }
 
@@ -1938,19 +2052,74 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
     if (pathname === '/api/online/details' && method === 'GET') {
       const type = u.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
       const tmdbId = u.searchParams.get('tmdbId');
-      const d = await fetchTmdb(`${type}/${tmdbId}?append_to_response=credits`);
+      const [d, kids, flagRows] = await Promise.all([
+        fetchTmdb(`${type}/${tmdbId}?append_to_response=credits,recommendations,similar,keywords`),
+        getActiveKidsPolicy(),
+        profileId ? sbRest(`profile_title_flags?profile_id=eq.${profileId}&flag=eq.hidden&select=tmdb_id,media_type`).catch(() => []) : Promise.resolve([]),
+      ]);
       const directors = type === 'movie'
         ? (d.credits?.crew || []).filter((c) => c.job === 'Director').map((c) => ({ id: c.id, name: c.name }))
         : (d.created_by || []).map((c) => ({ id: c.id, name: c.name }));
+      const hiddenKeys = new Set((flagRows || []).map((r) => `${r.media_type}:${r.tmdb_id}`));
+      const selfKey = `${type}:${d.id}`;
+      const baseGenreIds = new Set((d.genres || []).map((g) => Number(g.id)).filter(Boolean));
+      const baseLang = String(d.original_language || '').toLowerCase();
+      const rawKw = type === 'movie' ? d.keywords?.keywords : d.keywords?.results;
+      const keywords = (Array.isArray(rawKw) ? rawKw : []).slice(0, 8).map((k) => ({ id: Number(k.id), name: k.name || '' })).filter((k) => k.id && k.name);
+
+      const relMap = new Map();
+      const addRel = (r, fbType, baseScore, reasonTag) => {
+        if (!r || !r.id || r.adult || (!r.poster_path && !r.backdrop_path)) return;
+        const mType = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : fbType;
+        const k = `${mType}:${r.id}`;
+        if (k === selfKey || hiddenKeys.has(k) || !passesKidsItemFilter(r, mType, kids) || isAdultText(`${r.title || r.name || ''} ${r.original_title || r.original_name || ''}`)) return;
+        const gOverlap = (r.genre_ids || []).filter((gid) => baseGenreIds.has(Number(gid))).length;
+        const langMatch = baseLang && String(r.original_language || '').toLowerCase() === baseLang ? 0.8 : 0;
+        const qual = (Number(r.vote_average || 0) / 10) * Math.min(2.0, Math.log10((Number(r.vote_count || 0) || 1) + 1) * 0.6);
+        const prev = relMap.get(k);
+        if (prev) {
+          prev.score += baseScore * 0.9;
+          if (reasonTag === 'Franquia' || prev.reasonTag === 'Franquia') prev.reasonTag = 'Franquia';
+          else if ((prev.source === 'rec' && reasonTag === 'Similar') || (prev.source === 'sim' && reasonTag === 'Recomendado')) prev.reasonTag = 'Alta afinidade';
+        } else {
+          relMap.set(k, { item: mapTmdbItem(r, mType), score: baseScore + gOverlap * 0.55 + langMatch + qual, source: reasonTag === 'Recomendado' ? 'rec' : reasonTag === 'Similar' ? 'sim' : 'other', reasonTag });
+        }
+      };
+
+      let collection = null;
+      if (type === 'movie' && d.belongs_to_collection?.id) {
+        try {
+          const col = await fetchTmdb(`collection/${d.belongs_to_collection.id}`);
+          collection = { id: Number(col.id), name: col.name || '' };
+          (col.parts || []).forEach((p) => addRel(p, 'movie', 12, 'Franquia'));
+        } catch {}
+      }
+      (d.recommendations?.results || []).slice(0, 20).forEach((r, idx) => addRel(r, type, 4.0 - idx * 0.08, 'Recomendado'));
+      (d.similar?.results || []).slice(0, 20).forEach((r, idx) => addRel(r, type, 2.8 - idx * 0.06, 'Similar'));
+      if (relMap.size < 8) {
+        try {
+          const qp = new URLSearchParams({ sort_by: 'popularity.desc', 'vote_count.gte': '40', include_adult: 'false', page: '1' });
+          if (keywords.length >= 1) qp.set('with_keywords', keywords.slice(0, 2).map((k) => k.id).join('|'));
+          if (baseGenreIds.size) qp.set('with_genres', [...baseGenreIds].slice(0, 2).join(','));
+          if (baseLang && baseLang !== 'en') qp.set('with_original_language', baseLang);
+          if (kids?.isKids) qp.set('without_genres', '27,80,53');
+          const dna = await fetchTmdb(`discover/${type}?${qp.toString()}`);
+          (dna.results || []).slice(0, 14).forEach((r, idx) => addRel(r, type, 2.0 - idx * 0.05, 'DNA parecido'));
+        } catch {}
+      }
+      const related = [...relMap.values()].sort((a, b) => b.score - a.score).slice(0, 18).map((e) => ({ ...e.item, relatedReason: e.reasonTag }));
+
       return {
         tmdbId: Number(d.id), type, title: d.title || d.name || '', originalTitle: d.original_title || d.original_name || '',
         tagline: d.tagline || '', overview: d.overview || '', rating: Number(d.vote_average || 0), voteCount: Number(d.vote_count || 0),
         year: String(d.release_date || d.first_air_date || '').slice(0, 4), runtime: Number(d.runtime || d.episode_run_time?.[0] || 0),
         seasonsCount: Number(d.number_of_seasons || 0), episodesCount: Number(d.number_of_episodes || 0),
-        genres: (d.genres || []).map((g) => g.name), genreIds: (d.genres || []).map((g) => Number(g.id)),
-        originalLanguage: String(d.original_language || '').toLowerCase(), directors: directors.slice(0, 3),
+        genres: (d.genres || []).map((g) => g.name), genreIds: [...baseGenreIds],
+        originalLanguage: baseLang, keywords: keywords.map((k) => k.name), collection,
+        directors: directors.slice(0, 3),
         poster: d.poster_path ? `https://image.tmdb.org/t/p/w342${d.poster_path}` : '',
         cast: (d.credits?.cast || []).slice(0, 14).map((p) => ({ id: p.id, name: p.name, character: p.character || '', photo: p.profile_path ? `https://image.tmdb.org/t/p/w185${p.profile_path}` : '' })),
+        related,
       };
     }
 
