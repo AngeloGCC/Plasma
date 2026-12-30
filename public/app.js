@@ -923,6 +923,81 @@
     } catch {}
   }
 
+  // ===== Progresso por episódio (salvar + retomar) =====
+  function findHistoryEntry() {
+    const it = state.player.item || {};
+    const list = Array.isArray(state.history) ? state.history : [];
+    return list.find((h2) => Number(h2.tmdb_id ?? h2.tmdbId) === Number(it.tmdbId)
+      && String(h2.media_type || h2.type || '') === String(it.type || 'movie')
+      && Number(h2.season || 1) === Number(state.player.season || 1)
+      && Number(h2.episode || 1) === Number(state.player.episode || 1)) || null;
+  }
+
+  function flushWatchProgress() {
+    try {
+      const v = state.player.nativeVideoEl;
+      const it = state.player.item;
+      if (!v || !it?.tmdbId || !v.duration || !Number.isFinite(v.duration)) return;
+      if (v.currentTime < 5 || v.currentTime > v.duration - 20) return;
+      const posBody = {
+        tmdbId: it.tmdbId,
+        type: it.type || 'movie',
+        season: state.player.season || 1,
+        episode: state.player.episode || 1,
+        positionSec: Math.floor(v.currentTime),
+        durationSec: Math.floor(v.duration),
+      };
+      api('/api/online/progress', { method: 'POST', body: posBody }).catch(() => {});
+      api('/api/online/history', {
+        method: 'POST',
+        body: { ...it, season: state.player.season, episode: state.player.episode, serverId: state.player.serverId },
+      }).catch(() => {});
+    } catch {}
+  }
+
+  function attachProgressSaver(video) {
+    try {
+      let lastSave = 0;
+      let resumeSec = 0;
+      let resumeFetched = false;
+      const fetchResume = async () => {
+        if (resumeFetched) return;
+        resumeFetched = true;
+        try {
+          const it = state.player.item || {};
+          if (!it.tmdbId) return;
+          const rows = await api('/api/online/progress').catch(() => []);
+          const row = (Array.isArray(rows) ? rows : []).find((r2) => Number(r2.tmdbId) === Number(it.tmdbId)
+            && String(r2.type || 'movie') === String(it.type || 'movie')
+            && Number(r2.season || 1) === Number(state.player.season || 1)
+            && Number(r2.episode || 1) === Number(state.player.episode || 1));
+          resumeSec = Number(row?.positionSec || 0);
+        } catch { resumeSec = 0; }
+        tryResume();
+      };
+      const tryResume = () => {
+        if (state.player.resumeAppliedFor === state.player.currentUrl) return;
+        if (resumeSec > 30 && video.duration && resumeSec < video.duration - 30) {
+          video.currentTime = resumeSec;
+          const mm = String(Math.floor(resumeSec / 60)).padStart(2, '0');
+          const ss = String(Math.floor(resumeSec % 60)).padStart(2, '0');
+          toast(`Retomando de ${mm}:${ss}`, 'success');
+        }
+        state.player.resumeAppliedFor = state.player.currentUrl;
+      };
+      video.addEventListener('loadedmetadata', () => { fetchResume().then(tryResume); }, { once: true });
+      video.addEventListener('play', () => { fetchResume().then(tryResume); }, { once: true });
+      video.addEventListener('timeupdate', () => {
+        const now = Date.now();
+        if (now - lastSave > 15000 && !video.paused && video.duration) {
+          lastSave = now;
+          flushWatchProgress();
+        }
+      });
+      video.addEventListener('pause', () => { if (video.currentTime > 5) flushWatchProgress(); });
+    } catch {}
+  }
+
   function clearPlayerTimers() {
     state.player.autoPlayTimers.forEach((t) => clearTimeout(t));
     state.player.autoPlayTimers = [];
