@@ -902,6 +902,10 @@ function zipExtractSrt(buf) {
   return out.length ? out : null;
 }
 
+// Cache de extrações do Kuhi (provider-race frio custa 15-40s)
+const kuhiExtractCache = new Map(); // ckey -> { t, body }
+const kuhiExtractInflight = new Map(); // ckey -> Promise<body>
+
 async function handleApi(req, res, urlObj) {
   const { pathname } = urlObj;
   const method = req.method;
@@ -931,10 +935,50 @@ async function handleApi(req, res, urlObj) {
       }
     }
     const kuhiPath = pathname.slice('/api/kuhi'.length) + urlObj.search;
+    // Cache-hit: resposta em <10ms em vez de 15-40s de provider-race
+    if (pathname.startsWith('/api/kuhi/anime/extract/')) {
+      const ckey = kuhiPath;
+      const hit = kuhiExtractCache.get(ckey);
+      if (hit && Date.now() - hit.t < 20 * 60 * 1000) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'X-Kuhi-Cache': 'hit' });
+        return res.end(hit.body);
+      }
+      const inflight = kuhiExtractInflight.get(ckey);
+      if (inflight) {
+        try {
+          const { buf, ct } = await inflight;
+          res.writeHead(200, { 'Content-Type': ct, 'Access-Control-Allow-Origin': '*', 'X-Kuhi-Cache': 'shared' });
+          return res.end(buf);
+        } catch (e) {
+          return sendError(res, 502, `kuhi: ${e.message || e}`);
+        }
+      }
+    }
     try {
-      const upstream = await fetch(`http://127.0.0.1:8000${kuhiPath}`, { signal: AbortSignal.timeout(120000) });
-      res.writeHead(upstream.status, { 'Content-Type': upstream.headers.get('content-type') || 'application/json' });
-      const buf = Buffer.from(await upstream.arrayBuffer());
+      const isExtract = pathname.startsWith('/api/kuhi/anime/extract/');
+      const doFetch = async () => {
+        const upstream = await fetch(`http://127.0.0.1:8000${kuhiPath}`, { signal: AbortSignal.timeout(120000) });
+        if (!upstream.ok) throw new Error(`HTTP ${upstream.status}`);
+        return { buf: Buffer.from(await upstream.arrayBuffer()), ct: upstream.headers.get('content-type') || 'application/json' };
+      };
+      let buf, ct;
+      if (isExtract) {
+        const ckey = kuhiPath;
+        const p = doFetch().then((r) => {
+          kuhiExtractCache.set(ckey, { t: Date.now(), body: r.buf });
+          if (kuhiExtractCache.size > 400) {
+            const oldest = [...kuhiExtractCache.entries()].sort((a, b) => a[1].t - b[1].t).slice(0, 80);
+            oldest.forEach(([k2]) => kuhiExtractCache.delete(k2));
+          }
+          kuhiExtractInflight.delete(ckey);
+          return r;
+        }).catch((e) => { kuhiExtractInflight.delete(ckey); throw e; });
+        kuhiExtractInflight.set(ckey, p);
+        ({ buf, ct } = await p);
+      } else {
+        ({ buf, ct } = await doFetch());
+      }
+      res.writeHead(200, { 'Content-Type': ct, 'Access-Control-Allow-Origin': '*' });
       return res.end(buf);
     } catch (e) {
       return sendError(res, 502, `Kuhi offline: ${e.message || e}`);

@@ -1,6 +1,1 @@
-{
-  "version": 105,
-  "pwa": "plasma-pwa-v71",
-  "apkDate": "30/12/2026 10:57:15",
-  "notes": "Anime: áudio original por padrão, corrida paralela, temporada pré-carregada, progresso por episódio, legendas automáticas."
-}
+{ "version": 106, "pwa": "plasma-pwa-v73", "apkDate": "30/12/2026 11:34", "notes": "Correcao Snow Widow: cache de extract do Kuhi no servidor (frio ~19s -> quente 1ms), overlay de feedback no anime, retry + fallback sub/dub." }

@@ -2103,12 +2103,44 @@
     if (!anilistId) return false;
     const ep = state.player.episode || 1;
     const t = srvDef.kuhiType || 'sub';
+    // Overlay de feedback: o provider-race frio pode levar 15-40s — usuário precisa saber que está trabalhando
+    const overlayShow = (msg) => {
+      try {
+        const vp = $('playerViewport');
+        if (!vp) return;
+        let el = document.getElementById('kuhiLoadOverlay');
+        if (!el) {
+          vp.insertAdjacentHTML('beforeend', `
+            <div id="kuhiLoadOverlay" style="position:absolute; inset:0; z-index:7; background:#0b0b12; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; text-align:center; padding:16px;">
+              <div class="harvest-spinner" aria-hidden="true"></div>
+              <strong id="kuhiLoadMsg">Consultando servidores de anime (Kuhi)…</strong>
+              <p class="muted small" style="margin:0;">A 1a busca pode demorar até 40s (mapeando provedores).<br>As próximas ficam instantâneas.</p>
+            </div>`);
+          el = document.getElementById('kuhiLoadOverlay');
+        }
+        const m2 = document.getElementById('kuhiLoadMsg');
+        if (m2 && msg) m2.textContent = msg;
+      } catch {}
+    };
+    const overlayHide = () => { try { document.getElementById('kuhiLoadOverlay')?.remove(); } catch {} };
     try {
-      const r = await fetch(`${getApiBase()}/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${t}`);
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      const data = await r.json();
-      const stream = (data.streams || []).find((x) => x.url) || null;
-      if (!stream) throw new Error('sem streams');
+      overlayShow(`Consultando servidores de anime (Kuhi)…${statusNote ? ` ${statusNote}` : ''}`);
+      // 1ª tentativa: provider-race fria (pode ser lenta). 2ª: cache quente do Kuhi, quase instantânea
+      const grab = async (type) => {
+        const r = await fetch(`${getApiBase()}/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${type}`, { signal: AbortSignal.timeout(60000) });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const d = await r.json();
+        const st = (d.streams || []).find((x) => x.url) || null;
+        if (!st) throw new Error('sem streams');
+        return { d, st };
+      };
+      let data, stream;
+      try {
+        ({ d: data, st: stream } = await grab(t));
+      } catch (e1) {
+        overlayShow(`Provedores de anime demoraram — tentando de novo (Kuhi)…`);
+        ({ d: data, st: stream } = await grab(t)); // retry: cache do provider agora quente
+      }
       console.log(`[Plasma Kuhi] ${srvDef.id} ep${ep}: provider=${data.provider} ${stream.url.slice(0, 90)}`);
       // Legendas nativas do Kuhi (.ass/.srt) convertidas p/ VTT via proxy
       if (t === 'sub') {
@@ -2133,6 +2165,7 @@
           }
         } catch {}
       }
+      overlayHide();
       const pseudoUrl = srvDef.animeUrl(anilistId, ep);
       const played = playHarvestedM3u8({ url: stream.url, referer: stream.referer || 'https://flixcloud.cc/' }, pseudoUrl);
       if (!played) throw new Error('playback falhou');
@@ -2142,9 +2175,41 @@
       return true;
     } catch (e) {
       console.warn('[Plasma Kuhi] falhou:', e.message || e);
+      // Última cartucho do Kuhi: tentar o outro tipo (sub<->dub) — o título costuma ter os dois
+      const alt = t === 'sub' ? 'dub' : 'sub';
+      if (!state.player.kuhiAltTried) {
+        state.player.kuhiAltTried = true;
+        try {
+          overlayShow(`Tentando faixa alternativa no Kuhi (${alt.toUpperCase()})…`);
+          const altSrv = { ...srvDef, kuhiType: alt };
+          const ok = await playKuhiDirectCore(altSrv, '');
+          if (ok) return true;
+        } catch {}
+      }
+      overlayHide();
       state.player.harvestTried.add(state.player.serverId);
       return tryNextHarvestServer(`Kuhi (${t}) sem stream`);
     }
+  }
+
+  // Núcleo de playKuhiDirect sem overlay/retry (usado pelo fallback sub<->dub)
+  async function playKuhiDirectCore(srvDef, statusNote) {
+    const anilistId = Number(state.player.item?.anilistId);
+    if (!anilistId) return false;
+    const ep = state.player.episode || 1;
+    const t = srvDef.kuhiType || 'sub';
+    const r = await fetch(`${getApiBase()}/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${t}`, { signal: AbortSignal.timeout(60000) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json();
+    const stream = (data.streams || []).find((x) => x.url) || null;
+    if (!stream) throw new Error('sem streams');
+    const pseudoUrl = srvDef.animeUrl(anilistId, ep);
+    const played = playHarvestedM3u8({ url: stream.url, referer: stream.referer || 'https://flixcloud.cc/' }, pseudoUrl);
+    if (!played) throw new Error('playback falhou');
+    state.player.kind = 'native';
+    state.player.harvestWinnerId = srvDef.id;
+    saveWatchHistory();
+    return true;
   }
 
   const srvHealthCache = new Map(); // id -> {until, dead}
@@ -2191,6 +2256,7 @@
     }
 
     if (resetTried) {
+      state.player.kuhiAltTried = false;
       state.player.harvestTried = new Set([state.player.serverId]);
     } else {
       state.player.harvestTried.add(state.player.serverId);
