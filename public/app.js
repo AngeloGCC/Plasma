@@ -527,11 +527,10 @@
         const cloudRes = await window.plasmaCloud.handleApi(url, { ...opts, headers });
         if (cloudRes !== null && cloudRes !== undefined) return cloudRes;
       } catch (err) {
-        if ((err.status === 401 || err.requireAuth) && !url.includes('/api/auth/login')) {
-          setAuthToken('');
-          showAuthGate();
-        }
-        throw err;
+        // Cloud falhou (sessão Supabase ainda restaurando no boot frio, rede do celular,
+        // TMDB key não cacheada...): NÃO limpa o token local (auths são independentes) e
+        // NÃO mostra o gate — cai para o servidor local (PC), que tem a chave TMDB e auth própria.
+        console.warn(`[Plasma Cloud] ${url} falhou no cloud (${err.message || err}); tentando servidor local`);
       }
     }
 
@@ -544,10 +543,8 @@
     const res = await fetch(fullUrl, reqOpts);
     const data = await res.json().catch(() => ({}));
     if (res.status === 401 && data.requireAuth && !url.includes('/api/auth/login')) {
-      if (!window.plasmaCloud?.enabled) {
-        setAuthToken('');
-        showAuthGate();
-      }
+      setAuthToken('');
+      showAuthGate();
       throw new Error(data.error || 'Sessão expirada.');
     }
     if (!res.ok) throw new Error(data.error || `Erro HTTP ${res.status}`);
@@ -3947,6 +3944,22 @@
     const g = parseInt(c.slice(2, 4) || '0', 16) || 0;
     const b = parseInt(c.slice(4, 6) || '0', 16) || 0;
     return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, Number(alpha ?? 0.72)))})`;
+  }
+
+  // Estilo de legenda aplicado aos <track> nativos (video::cue) — v94; a definição se
+  // perdeu num patch e o selectProfile morria com ReferenceError ANTES do renderCurrentView
+  // (Home vazia no boot até trocar de aba e voltar).
+  function applySubStyleCSS() {
+    try {
+      const s = state.prefs.subStyle || {};
+      let el = document.getElementById('plasmaSubStyleCue');
+      if (!el) {
+        el = document.createElement('style');
+        el.id = 'plasmaSubStyleCue';
+        document.head.appendChild(el);
+      }
+      el.textContent = `video::cue { font-size: ${Number(s.fontSize || 1.05).toFixed(2)}em; font-family: ${s.fontFamily || 'Inter, -apple-system, sans-serif'}; color: ${hexToRgbaCss(s.color || '#ffffff', s.textOpacity ?? 1)}; background-color: ${hexToRgbaCss(s.bgColor || '#000000', s.bgOpacity ?? 0.72)}; }`;
+    } catch {}
   }
 
   function updateSubPreviewUI() {

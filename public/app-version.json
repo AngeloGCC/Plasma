@@ -1,1 +1,1 @@
-{ "version": "1.0.6", "pwa": "plasma-pwa-v1.0.6", "apkDate": "30/12/2026 11:46", "notes": "Correcao Snow Widow: cache de extract Kuhi, overlay/retry/fallback; versoes em semver (1.0.x)." }
+{ "version": "1.0.8", "pwa": "plasma-pwa-v1.0.8", "apkDate": "30/12/2026 11:59", "notes": "Fix definitivo: Home nao carregava no boot (applySubStyleCSS indefinida matava o selectProfile) + fallback cloud->local no api()." }
