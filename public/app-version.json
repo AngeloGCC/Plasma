@@ -1,1 +1,1 @@
-{ "version": 106, "pwa": "plasma-pwa-v73", "apkDate": "30/12/2026 11:34", "notes": "Correcao Snow Widow: cache de extract do Kuhi no servidor (frio ~19s -> quente 1ms), overlay de feedback no anime, retry + fallback sub/dub." }
+{ "version": "1.0.6", "pwa": "plasma-pwa-v1.0.6", "apkDate": "30/12/2026 11:46", "notes": "Correcao Snow Widow: cache de extract Kuhi, overlay/retry/fallback; versoes em semver (1.0.x)." }

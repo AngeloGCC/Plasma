@@ -7247,12 +7247,18 @@
   // ===== Aviso de atualização (compara com a versão publicada no Pages) =====
   function ownAppVersion() {
     const src = document.querySelector('script[src*="app.js?v="]')?.getAttribute('src') || '';
-    const m = src.match(/v=(\d+)/);
-    return m ? Number(m[1]) : 0;
+    const m = src.match(/v=([\d.]+)/);
+    return m ? m[1] : '0.0.0';
+  }
+  function cmpSemver(x, y) {
+    const px = String(x || '0').split('.').map((n) => Number(n) || 0);
+    const py = String(y || '0').split('.').map((n) => Number(n) || 0);
+    for (let i = 0; i < 3; i++) { if ((px[i] || 0) > (py[i] || 0)) return 1; if ((px[i] || 0) < (py[i] || 0)) return -1; }
+    return 0;
   }
   function showUpdateBanner(pubVer) {
     try {
-      if (Number(localStorage.getItem('plasma_update_seen') || 0) >= pubVer) return;
+      if (cmpSemver(String(localStorage.getItem('plasma_update_seen') || '0'), pubVer) >= 0) return;
       document.getElementById('plasmaUpdateBanner')?.remove();
       const b = document.createElement('div');
       b.id = 'plasmaUpdateBanner';
@@ -7278,9 +7284,9 @@
     setTimeout(async () => {
       try {
         const d = await (await fetch(`${getApiBase()}/api/app-version`, { signal: AbortSignal.timeout(9000) })).json();
-        const pub = Number(d.version || 0);
+        const pub = String(d.version || '0');
         const mine = ownAppVersion();
-        if (pub > mine) showUpdateBanner(pub);
+        if (cmpSemver(pub, mine) > 0) showUpdateBanner(pub);
       } catch {}
       scheduleUpdateCheck(1800);
     }, delaySec * 1000);
