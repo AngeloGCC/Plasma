@@ -738,158 +738,78 @@
   // ===== Pré-carregar o próximo episódio em background (enquanto o atual toca) =====
   function scheduleNextEpisodePrefetch() {
     try {
-      if (state.player.prefetchTimer) { clearTimeout(state.player.prefetchTimer); state.player.prefetchTimer = null; }
+      (state.player.prefetchTimers || []).forEach((t) => clearTimeout(t));
+      state.player.prefetchTimers = [];
       const it = state.player.item;
       if (!it || it.type !== 'tv' || !state.player.serverId) return;
-      const nextEp = (state.player.episode || 1) + 1;
-      const key = `${it.tmdbId}:tv:${state.player.season || 1}:${nextEp}`;
-      if (harvestCacheGet(key)) return;
-      state.player.prefetchTimer = setTimeout(async () => {
-        try {
-          if (!state.player.open || state.player.kind !== 'native') return;
-          if (state.player.episode !== nextEp - 1) return;
-          if (langScanActive() || state.player.harvestActive || state.player.prefetchActive) return;
-          const def = EMBED_SERVERS.find((s5) => s5.id === state.player.serverId);
-          if (!def) return;
-          if (def.direct) {
-            // Kuhi: pré-extrai pela API (sem webview)
-            if (Number(it.anilistId) > 0) {
-              const t = def.kuhiType || 'sub';
-              const d = await (await fetch(`${getApiBase()}/api/kuhi/anime/extract/${Number(it.anilistId)}?e=${nextEp}&type=${t}`)).json();
+      const baseSeas = state.player.season || 1;
+      const def = EMBED_SERVERS.find((s5) => s5.id === state.player.serverId);
+      if (!def) return;
+      let eps = (state.player.episodes || []).map((e2) => Number(e2.episode)).filter((n) => n > 0);
+      if (!eps.length) eps = [baseEp() + 1, baseEp() + 2, baseEp() + 3];
+      function baseEp() { return state.player.episode || 1; }
+
+      if (def.direct) {
+        // KUHI (fonte direta): pré-extrai A TEMPORADA INTEIRA pela API — abrir qualquer episódio vira instantâneo
+        const tt = def.kuhiType || 'sub';
+        const queue = eps.filter((ep) => !harvestCacheGet(`${it.tmdbId}:tv:${baseSeas}:${ep}`));
+        queue.forEach((ep, i) => {
+          const key = `${it.tmdbId}:tv:${baseSeas}:${ep}`;
+          const t = setTimeout(async () => {
+            try {
+              if (!state.player.open || state.player.kind !== 'native') return;
+              if (state.player.item?.tmdbId !== it.tmdbId || state.player.season !== baseSeas) return;
+              if (harvestCacheGet(key)) return;
+              const d = await (await fetch(`${getApiBase()}/api/kuhi/anime/extract/${Number(it.anilistId)}?e=${ep}&type=${tt}`, { signal: AbortSignal.timeout(45000) })).json();
               const st0 = (d.streams || []).find((x) => x.url);
               if (st0) harvestCacheSet(key, { url: st0.url, referer: st0.referer || 'https://flixcloud.cc/' });
-            }
-            return;
-          }
-          if (await isServerUnhealthy(def)) return;
-          const slot = $('playerHarvesterSlot');
-          if (!slot || slot.querySelector('webview')) return;
-          state.player.prefetchActive = true;
-          const wv = document.createElement('webview');
-          wv.setAttribute('partition', 'persist:plasma-player');
-          wv.setAttribute('allowpopups', 'false');
-          wv.style.width = '960px';
-          wv.style.height = '540px';
-          const cleanup = () => {
-            try { if (state.player.prefetchUnsub) { state.player.prefetchUnsub(); state.player.prefetchUnsub = null; } } catch {}
-            try { wv.remove(); } catch {}
-            state.player.prefetchActive = false;
-          };
-          const onCap = (payload) => {
-            const e2 = payload?.entry;
-            if (e2?.url) {
-              harvestCacheSet(key, { url: e2.url, referer: e2.referer || '' });
-              cleanup();
-            }
-          };
-          state.player.prefetchUnsub = window.plasmaBridge?.onStreamCaptured ? window.plasmaBridge.onStreamCaptured(onCap) : null;
-          slot.appendChild(wv);
-          wv.setAttribute('src', buildEmbedUrl(def.id, it, state.player.season || 1, nextEp));
-          setTimeout(() => { if (state.player.prefetchActive) cleanup(); }, 14000);
-        } catch {}
-      }, 20000);
-    } catch {}
-  }
-
-  // ===== Progresso por episódio (salvar + retomar) =====
-  function findHistoryEntry() {
-    const it = state.player.item || {};
-    const list = Array.isArray(state.history) ? state.history : [];
-    return list.find((h2) => Number(h2.tmdb_id ?? h2.tmdbId) === Number(it.tmdbId)
-      && String(h2.media_type || h2.type || '') === String(it.type || 'movie')
-      && Number(h2.season || 1) === Number(state.player.season || 1)
-      && Number(h2.episode || 1) === Number(state.player.episode || 1))       || null;
-  }
-  function flushWatchProgress() {
-    try {
-      const v = state.player.nativeVideoEl;
-      const it = state.player.item;
-      if (!v || !it?.tmdbId || !v.duration || !isFinite(v.duration)) return;
-      if (v.currentTime < 5 || v.currentTime > v.duration - 20) return;
-      const posBody = {
-        tmdbId: it.tmdbId,
-        type: it.type || 'movie',
-        season: state.player.season || 1,
-        episode: state.player.episode || 1,
-        positionSec: Math.floor(v.currentTime),
-        durationSec: Math.floor(v.duration),
-      };
-      // Progresso POR EPISÓDIO (tabela própria) + linha de título p/ Continuar Assistindo
-      api('/api/online/progress', { method: 'POST', body: posBody }).catch(() => {});
-      api('/api/online/history', {
-        method: 'POST',
-        body: { ...it, season: state.player.season, episode: state.player.episode, serverId: state.player.serverId },
-      }).catch(() => {});
-    } catch {}
-  }
-  function attachProgressSaver(video) {
-    try {
-      let lastSave = 0;
-      let resumeSec = 0;
-      let resumeFetched = false;
-      const fetchResume = async () => {
-        if (resumeFetched) return;
-        resumeFetched = true;
-        try {
-          const it = state.player.item || {};
-          const rows = await api('/api/online/progress').catch(() => []);
-          const row = (Array.isArray(rows) ? rows : []).find((r2) => Number(r2.tmdbId) === Number(it.tmdbId)
-            && String(r2.type || 'movie') === String(it.type || 'movie')
-            && Number(r2.season || 1) === Number(state.player.season || 1)
-            && Number(r2.episode || 1) === Number(state.player.episode || 1));
-          resumeSec = Number(row?.positionSec || 0);
-        } catch { resumeSec = 0; }
-        tryResume();
-      };
-      const tryResume = () => {
-        if (state.player.resumeAppliedFor === state.player.currentUrl) return;
-        if (resumeSec > 30 && video.duration && resumeSec < video.duration - 30) {
-          video.currentTime = resumeSec;
-          const mm = String(Math.floor(resumeSec / 60)).padStart(2, '0');
-          const ss = String(Math.floor(resumeSec % 60)).padStart(2, '0');
-          toast(`Retomando de ${mm}:${ss}`, 'success');
-        }
-        state.player.resumeAppliedFor = state.player.currentUrl;
-      };
-      video.addEventListener('loadedmetadata', () => { fetchResume().then(tryResume); }, { once: true });
-      video.addEventListener('play', () => { fetchResume().then(tryResume); }, { once: true });
-      video.addEventListener('timeupdate', () => {
-        const now = Date.now();
-        if (now - lastSave > 15000 && !video.paused && video.duration) {
-          lastSave = now;
-          flushWatchProgress();
-        }
-      });
-      video.addEventListener('pause', () => { if (video.currentTime > 5) flushWatchProgress(); });
-    } catch {}
-  }
-
-  // ===== Estilo de legendas aplicado ao vídeo (antes só existia no preview) =====
-  function hexToRgb(hex) {
-    const m = String(hex || '').replace('#', '');
-    const v = m.length === 3 ? m.split('').map((x) => x + x).join('') : m;
-    const n = parseInt(v.slice(0, 6), 16);
-    return isNaN(n) ? { r: 255, g: 255, b: 255 } : { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
-  }
-  function applySubStyleCSS() {
-    try {
-      const st = state.prefs?.subStyle || {};
-      const c = hexToRgb(st.color || '#ffffff');
-      const bg = hexToRgb(st.bgColor || '#000000');
-      const fs = Math.round(Number(st.fontSize || 1.05) * 100);
-      const css = `video::cue {
-        font-size: ${fs}%;
-        font-family: ${st.fontFamily || 'Inter, -apple-system, sans-serif'};
-        color: rgba(${c.r}, ${c.g}, ${c.b}, ${Number(st.textOpacity ?? 1)});
-        background: rgba(${bg.r}, ${bg.g}, ${bg.b}, ${Number(st.bgOpacity ?? 0.72)});
-      }`;
-      let el = document.getElementById('plasmaSubStyleCue');
-      if (!el) {
-        el = document.createElement('style');
-        el.id = 'plasmaSubStyleCue';
-        document.head.appendChild(el);
+            } catch {}
+          }, 8000 + i * 2500);
+          (state.player.prefetchTimers = state.player.prefetchTimers || []).push(t);
+        });
+        return;
       }
-      el.textContent = css;
+
+      // EMBEDS: janela dos próximos 3 com webview (custo alto por episódio)
+      const win = (eps.length ? eps : [baseEp() + 1, baseEp() + 2, baseEp() + 3]).filter((ep) => ep !== baseEp()).slice(0, 3);
+      win.forEach((nextEp, ix) => {
+        const key = `${it.tmdbId}:tv:${baseSeas}:${nextEp}`;
+        if (harvestCacheGet(key)) return;
+        const t = setTimeout(async () => {
+          try {
+            if (!state.player.open || state.player.kind !== 'native') return;
+            if (state.player.item?.tmdbId !== it.tmdbId || state.player.season !== baseSeas) return;
+            if (langScanActive() || state.player.harvestActive || state.player.prefetchActive) return;
+            if (harvestCacheGet(key)) return;
+            if (await isServerUnhealthy(def)) return;
+            const slot = $('playerHarvesterSlot');
+            if (!slot || slot.querySelector('webview')) return;
+            state.player.prefetchActive = true;
+            const wv = document.createElement('webview');
+            wv.setAttribute('partition', 'persist:plasma-player');
+            wv.setAttribute('allowpopups', 'false');
+            wv.style.width = '960px';
+            wv.style.height = '540px';
+            const cleanup = () => {
+              try { if (state.player.prefetchUnsub) { state.player.prefetchUnsub(); state.player.prefetchUnsub = null; } } catch {}
+              try { wv.remove(); } catch {}
+              state.player.prefetchActive = false;
+            };
+            const onCap = (payload) => {
+              const e2 = payload?.entry;
+              if (e2?.url) {
+                harvestCacheSet(key, { url: e2.url, referer: e2.referer || '' });
+                cleanup();
+              }
+            };
+            state.player.prefetchUnsub = window.plasmaBridge?.onStreamCaptured ? window.plasmaBridge.onStreamCaptured(onCap) : null;
+            slot.appendChild(wv);
+            wv.setAttribute('src', buildEmbedUrl(def.id, it, baseSeas, nextEp));
+            setTimeout(() => { if (state.player.prefetchActive) cleanup(); }, 14000);
+          } catch {}
+        }, 20000 + ix * 20000);
+        (state.player.prefetchTimers = state.player.prefetchTimers || []).push(t);
+      });
     } catch {}
   }
 
@@ -900,7 +820,8 @@
     state.player.healthTimers = [];
     clearTimeout(state.player.trackDetectTimer);
     if (state.player.stallTimer) { clearInterval(state.player.stallTimer); state.player.stallTimer = null; }
-    if (state.player.prefetchTimer) { clearTimeout(state.player.prefetchTimer); state.player.prefetchTimer = null; }
+    (state.player.prefetchTimers || []).forEach((t) => clearTimeout(t));
+    state.player.prefetchTimers = [];
     if (state.player.prefetchActive) {
       try { if (state.player.prefetchUnsub) { state.player.prefetchUnsub(); state.player.prefetchUnsub = null; } } catch {}
       try { $('playerHarvesterSlot')?.querySelector('webview')?.remove(); } catch {}
