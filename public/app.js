@@ -755,7 +755,7 @@
             // Kuhi: pré-extrai pela API (sem webview)
             if (Number(it.anilistId) > 0) {
               const t = def.kuhiType || 'sub';
-              const d = await (await fetch(`/api/kuhi/anime/extract/${Number(it.anilistId)}?e=${nextEp}&type=${t}`)).json();
+              const d = await (await fetch(`${getApiBase()}/api/kuhi/anime/extract/${Number(it.anilistId)}?e=${nextEp}&type=${t}`)).json();
               const st0 = (d.streams || []).find((x) => x.url);
               if (st0) harvestCacheSet(key, { url: st0.url, referer: st0.referer || 'https://flixcloud.cc/' });
             }
@@ -2174,7 +2174,7 @@
     const ep = state.player.episode || 1;
     const t = srvDef.kuhiType || 'sub';
     try {
-      const r = await fetch(`/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${t}`);
+      const r = await fetch(`${getApiBase()}/api/kuhi/anime/extract/${anilistId}?e=${ep}&type=${t}`);
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const data = await r.json();
       const stream = (data.streams || []).find((x) => x.url) || null;
@@ -2188,7 +2188,7 @@
             || subs.find((x) => /full/i.test(x.language || ''))
             || subs[0];
           if (pick) {
-            const vr = await fetch(`/api/kuhi/vtt?url=${encodeURIComponent(pick.url)}`);
+            const vr = await fetch(`${getApiBase()}/api/kuhi/vtt?url=${encodeURIComponent(pick.url)}`);
             if (vr.ok) {
               const vttText = await vr.text();
               if (/^WEBVTT/.test(vttText.trim())) {
@@ -2224,7 +2224,7 @@
     let dead = false;
     try {
       const host = String(srvDef.origin).replace(/^https?:\/\//, '').replace(/\/$/, '');
-      const r = await fetch(`/api/server-health?host=${encodeURIComponent(host)}`, { signal: AbortSignal.timeout(8000) });
+      const r = await fetch(`${getApiBase()}/api/server-health?host=${encodeURIComponent(host)}`, { signal: AbortSignal.timeout(8000) });
       const j = await r.json().catch(() => null);
       // SÓ DNS-morto (ou conexão recusada) pula a corrida. Lento/timeout = tenta do mesmo jeito.
       dead = Boolean(j?.dnsFail) || (j && j.ok === false && j.timedOut === false && !j.status);
@@ -3652,7 +3652,7 @@
     btn.disabled = true;
     btn.textContent = '⏳ conectando…';
     try {
-      const r0 = await fetch('/api/torrent/play', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ magnet }) });
+      const r0 = await fetch(`${getApiBase()}/api/torrent/play`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ magnet }) });
       const j0 = await r0.json().catch(() => null);
       if (!j0?.ok) throw new Error(j0?.error || 'motor não iniciou o torrent');
       state.player.torrentActive = true;
@@ -3661,7 +3661,7 @@
       while (Date.now() - t0 < 180000) {
         await new Promise((res) => setTimeout(res, 2000));
         let st = null;
-        try { st = await (await fetch('/api/torrent/status')).json(); } catch { continue; }
+        try { st = await (await fetch(`${getApiBase()}/api/torrent/status`)).json(); } catch { continue; }
         if (!st?.ok) throw new Error('motor de torrent offline');
         if (!st.active) throw new Error('torrent não está mais ativo');
         if (st.error) throw new Error(st.error);
@@ -3807,7 +3807,7 @@
           if (window.plasmaCloud?.enabled) {
             vttText = await window.plasmaCloud.fetchSubtitleVtt(sub.url);
           } else {
-            const res = await fetch(`/api/online/subtitle-vtt?url=${encodeURIComponent(sub.url)}`);
+            const res = await fetch(`${getApiBase()}/api/online/subtitle-vtt?url=${encodeURIComponent(sub.url)}`);
             if (!res.ok) throw new Error('Falha ao baixar legenda.');
             vttText = await res.text();
           }
@@ -4804,7 +4804,7 @@
     cancelAudioLanguageSearch();
     if (state.player.torrentActive) {
       state.player.torrentActive = false;
-      fetch('/api/torrent/stop', { method: 'POST' }).catch(() => {});
+      fetch(`${getApiBase()}/api/torrent/stop`, { method: 'POST' }).catch(() => {});
     }
     stopHarvestSession({ clearSlot: true });
     destroyHlsInstance();
