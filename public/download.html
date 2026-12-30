@@ -41,6 +41,15 @@
   a.btn .go { font-size: 20px; }
   a.btn.primary { background: linear-gradient(135deg, #7c3aed, #4f46e5); border: none; }
   a.btn.primary .d { color: rgba(255,255,255,0.75); }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 18px 0 8px; font-size: 11.5px; color: #9a96ad; text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  .section-head a { color: #8b7bd8; text-decoration: none; text-transform: none; letter-spacing: 0; font-size: 12px; }
+  .section-head a:hover { text-decoration: underline; }
+  .desktop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .desktop-grid a.btn { margin-bottom: 0; padding: 14px 14px; }
+  @media (max-width: 480px) { .desktop-grid { grid-template-columns: 1fr; } }
   .qr-box { display: flex; gap: 16px; align-items: center; margin-top: 20px; padding-top: 18px; border-top: 1px solid rgba(255,255,255,0.08); }
   .qr-box img { width: 116px; height: 116px; border-radius: 10px; background: #fff; padding: 6px; }
   .qr-box p { font-size: 12.5px; color: #9a96ad; line-height: 1.5; }
@@ -52,7 +61,7 @@
 <body>
   <div class="card">
     <div class="logo"><div class="p">P</div><h1>Plasma</h1></div>
-    <p class="sub">Seu streaming pessoal. Baixe o app Android ou abra direto no navegador — o mesmo catálogo, histórico e progresso.</p>
+    <p class="sub">Seu streaming pessoal. Baixe para Android, Linux ou Windows — ou abra direto no navegador com o mesmo catálogo, histórico e progresso.</p>
     <div class="ver">
       <span class="tag" id="verTag">versão —</span>
       <span class="tag" id="dateTag">publicado em —</span>
@@ -62,6 +71,22 @@
       <div><div class="t">📱 Baixar app Android (APK)</div><div class="d">Instala direto — com escudo anti-propaganda nativo</div></div>
       <span class="go">⬇</span>
     </a>
+
+    <div class="section-head">
+      <span id="desktopLabel">Desktop (Electron)</span>
+      <a href="https://github.com/AngeloGCC/Plasma/releases" target="_blank" rel="noopener">Todas as versões →</a>
+    </div>
+    <div class="desktop-grid">
+      <a class="btn" href="https://github.com/AngeloGCC/Plasma/releases/latest/download/Plasma-Linux.AppImage" target="_blank" rel="noopener">
+        <div><div class="t">🐧 Linux</div><div class="d" id="linuxMeta">AppImage · Adblock nativo</div></div>
+        <span class="go">⬇</span>
+      </a>
+      <a class="btn" href="https://github.com/AngeloGCC/Plasma/releases/latest/download/Plasma-Windows-Setup.exe" target="_blank" rel="noopener">
+        <div><div class="t">🪟 Windows</div><div class="d" id="winMeta">Instalador .exe · Adblock nativo</div></div>
+        <span class="go">⬇</span>
+      </a>
+    </div>
+
     <a class="btn" href="./">
       <div><div class="t">▶️ Abrir o Plasma (navegador)</div><div class="d">PWA — funciona no PC e no celular, sem instalar</div></div>
       <span class="go">→</span>
@@ -89,8 +114,21 @@
         }
       })
       .catch(() => {});
+    fetch('https://api.github.com/repos/AngeloGCC/Plasma/releases/latest')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (!r || !r.tag_name) return;
+        const label = document.getElementById('desktopLabel');
+        if (label) label.textContent = 'Desktop (Electron) · ' + r.tag_name;
+        const fmt = (bytes) => (bytes ? ' · ' + Math.round(bytes / 1048576) + ' MB' : '');
+        const linux = (r.assets || []).find((a) => a.name === 'Plasma-Linux.AppImage');
+        const win = (r.assets || []).find((a) => a.name === 'Plasma-Windows-Setup.exe');
+        if (linux) document.getElementById('linuxMeta').textContent = 'AppImage' + fmt(linux.size);
+        if (win) document.getElementById('winMeta').textContent = 'Instalador .exe' + fmt(win.size);
+      })
+      .catch(() => {});
     const qr = document.getElementById('qr');
-    qr.src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(location.href.replace(/download\\.html.*$/, 'apk/Plasma.apk'));
+    qr.src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=' + encodeURIComponent(location.href.replace(/download\.html.*$/, 'apk/Plasma.apk'));
   </script>
 </body>
 </html>

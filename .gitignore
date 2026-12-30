@@ -6,3 +6,5 @@ biblioteca/
 nuvem/
 *.log
 .DS_Store
+dist-desktop/
+public/desktop/
