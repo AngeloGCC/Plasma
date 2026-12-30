@@ -3836,7 +3836,7 @@
           state.player.activeSubKey = `ext:${sub.id}`;
           state.player.activeSubLabel = sub.label;
           state.player.activeSubVtt = vttText;
-          state.player.activeSubEpisodeKey = `${it?.tmdbId || state.player.item?.tmdbId}:${state.player.season || 1}:${state.player.episode || 1}`;
+          state.player.activeSubEpisodeKey = `${state.player.item?.tmdbId}:${state.player.season || 1}:${state.player.episode || 1}`;
           state.player.pendingSubLang = String(sub.code || '').toLowerCase() || 'pt';
           state.player.activeSubUrl = sub.url;
           state.player.activeSubLang = sub.code || 'pt';
