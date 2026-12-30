@@ -3939,3 +3939,18 @@ select option {
   font-size: 0.78rem;
   color: var(--muted);
 }
+
+
+/* Fullscreen via API do browser (PWA/celular): painel inteiro, popovers de áudio/legenda acessíveis */
+#playerPanel:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  background: #000;
+  overflow: hidden;
+}
+#playerPanel:fullscreen .player-stage-box {
+  height: calc(100vh - 58px);
+}
+#playerPanel:fullscreen #playerViewport {
+  height: 100%;
+}

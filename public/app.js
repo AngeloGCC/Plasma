@@ -656,7 +656,7 @@
       applyFullScreenUI(actual);
     } else {
       try {
-        if (target) await $('playerStage').requestFullscreen?.();
+        if (target) await $('playerPanel').requestFullscreen?.();
         else if (document.fullscreenElement) await document.exitFullscreen?.();
       } catch {}
       applyFullScreenUI(target);
