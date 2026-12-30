@@ -13,7 +13,7 @@ done
 cd mobile/plasma-android && npx cap sync android >/dev/null 2>&1 && cd ../..
 
 echo "== 2/5 Buildando APK…"
-cd mobile/plasma-android/android && mise x java@temurin-21.0.13.1+2.0.LTS -- ./gradlew assembleDebug -q && cd ../..
+cd mobile/plasma-android/android && mise x java@temurin-21.0.13.1+2.0.LTS -- ./gradlew assembleDebug -q && cd ../../..
 
 echo "== 3/5 Publicando APK + versão…"
 mkdir -p public/apk

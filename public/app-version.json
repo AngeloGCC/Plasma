@@ -1,1 +1,1 @@
-{ "version": "1.0.8", "pwa": "plasma-pwa-v1.0.8", "apkDate": "30/12/2026 11:59", "notes": "Fix definitivo: Home nao carregava no boot (applySubStyleCSS indefinida matava o selectProfile) + fallback cloud->local no api()." }
+{ "version": "1.0.11", "pwa": "plasma-pwa-v1.0.11", "apkDate": "30/12/2026 20:52", "notes": "Fix filmes antigos (The Spider's Web) com fallback automatico para Internet Archive, CORS, ranking e ordenacao de torrents por seeders." }
