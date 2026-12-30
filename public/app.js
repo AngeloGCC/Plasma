@@ -2114,7 +2114,16 @@
         attachProgressSaver(video);
         video.play().catch(() => {});
         if (state.player.activeSubVtt) {
-          applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang);
+          const curEpKey = `${state.player.item?.tmdbId}:${state.player.season || 1}:${state.player.episode || 1}`;
+          if (state.player.activeSubEpisodeKey === curEpKey) {
+            applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang);
+          } else {
+            // episódio mudou: a legenda carregada é de OUTRO episódio — limpa e recarrega no idioma preferido
+            state.player.pendingSubLang = String(state.player.activeSubLang || '').toLowerCase() || 'pt';
+            state.player.activeSubVtt = '';
+            state.player.activeSubKey = 'off';
+            state.player.activeSubLabel = 'Off';
+          }
         }
         if (!isAudioRestore) {
           toast('Reproduzindo no player próprio (sem anúncios do servidor)', 'success');
@@ -2195,6 +2204,8 @@
                 state.player.activeSubVtt = vttText;
                 state.player.activeSubLabel = pick.language || 'Legenda (Kuhi)';
                 state.player.activeSubLang = /pt|br/i.test(pick.language || '') ? 'pt' : 'en';
+                state.player.activeSubEpisodeKey = `${state.player.item?.tmdbId}:${state.player.season || 1}:${state.player.episode || 1}`;
+                state.player.pendingSubLang = state.player.activeSubLang;
                 console.log(`[Plasma Kuhi] legenda aplicada: ${state.player.activeSubLabel} (${vttText.length}b)`);
               }
             }
@@ -3346,6 +3357,17 @@
     } finally {
       state.player.loadingExtSubs = false;
       renderCaptionsPopover();
+      // auto-aplica o idioma que estava em uso no episódio anterior (simula o clique no CC)
+      const want = String(state.player.pendingSubLang || '').toLowerCase();
+      if (want && want !== 'off') {
+        const all = state.player.externalSubtitles || [];
+        let idx = all.findIndex((s2) => String(s2.code || '').toLowerCase() === want);
+        if (idx < 0) idx = all.findIndex((s2) => String(s2.code || '').toLowerCase().startsWith(want.slice(0, 2)));
+        if (idx >= 0) {
+          const btn = document.querySelector(`#captionsPopoverList [data-sub-ext="${idx}"]`);
+          if (btn) btn.click();
+        }
+      }
     }
   }
 
@@ -3814,6 +3836,8 @@
           state.player.activeSubKey = `ext:${sub.id}`;
           state.player.activeSubLabel = sub.label;
           state.player.activeSubVtt = vttText;
+          state.player.activeSubEpisodeKey = `${it?.tmdbId || state.player.item?.tmdbId}:${state.player.season || 1}:${state.player.episode || 1}`;
+          state.player.pendingSubLang = String(sub.code || '').toLowerCase() || 'pt';
           state.player.activeSubUrl = sub.url;
           state.player.activeSubLang = sub.code || 'pt';
           localStorage.setItem('plasma_pref_sub_lang', state.player.activeSubLang);
