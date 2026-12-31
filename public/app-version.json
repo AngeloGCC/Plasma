@@ -1,1 +1,1 @@
-{ "version": "1.1.1", "pwa": "plasma-pwa-v1.1.1", "apkDate": "30/12/2026 21:25", "notes": "Fix sincronia de legendas (-0.5s/+0.5s e reset em 0.0s) no player proprio (Archive, HLS e torrent)." }
+{ "version": "1.1.7", "pwa": "plasma-pwa-v1.1.7", "apkDate": "30/12/2026 22:02", "notes": "Ajuste manual de legendas aprimorado (campo editavel, botao 0s, direcao no toast, fix hls.js e snapshot de cues) + fix foco/workspace no Electron/Wayland." }

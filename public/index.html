@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=1.1.1" />
+  <link rel="stylesheet" href="./styles.css?v=1.1.7" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -907,7 +907,7 @@
   <!-- Modal: Legendas / Captions (filho direto do body — funciona no PC, Android e iPhone!) -->
   <div id="captionsPopover" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-backdrop" data-close="captionsPopover"></div>
-    <div class="modal-card modal-small glass-modal" style="max-width:360px; padding:16px;">
+    <div class="modal-card modal-small glass-modal" style="max-width:410px; padding:16px;">
       <button class="modal-close" data-close="captionsPopover" aria-label="Fechar">✕</button>
       <div class="track-popover-head" style="padding:0 42px 10px 0; border-bottom:1px solid var(--border);">
         <div class="track-popover-title">
@@ -917,13 +917,15 @@
         <span id="captionsPopoverCurrent" class="track-popover-current">Off</span>
       </div>
       <div id="captionsPopoverList" class="track-popover-list" style="max-height:52vh; margin-top:6px;"></div>
-      <div class="track-popover-foot" style="padding:10px 0 0; margin-top:8px; border-top:1px solid var(--border);">
-        <div class="sub-delay-ctrl" title="Sincronizar atraso da legenda">
-          <button type="button" id="btnSubDelayMinus" class="track-foot-btn">-0.5s</button>
-          <span id="subDelayValue" class="muted small">0.0s</span>
-          <button type="button" id="btnSubDelayPlus" class="track-foot-btn">+0.5s</button>
+      <div class="track-popover-foot" style="padding:10px 0 0; margin-top:8px; border-top:1px solid var(--border); flex-wrap:wrap; gap:8px;">
+        <div class="sub-delay-ctrl" title="Sincronizar atraso da legenda (negativo adianta, positivo atrasa)" style="gap:4px;">
+          <button type="button" id="btnSubDelayMinus" class="track-foot-btn" title="Adiantar legenda em 0.5s">-0.5s</button>
+          <input id="subDelayInput" type="number" step="0.5" value="0.0" aria-label="Atraso da legenda em segundos" title="Digite o ajuste em segundos (ex.: -2.5 ou 3.0) e aperte Enter" style="width:62px; text-align:center; background:rgba(255,255,255,0.08); border:1px solid var(--border); color:#fff; border-radius:6px; padding:4px 4px; font-size:0.78rem;" />
+          <span id="subDelayValue" class="muted small" style="display:none;">0.0s</span>
+          <button type="button" id="btnSubDelayReset" class="track-foot-btn" title="Zerar atraso (0.0s)">0s</button>
+          <button type="button" id="btnSubDelayPlus" class="track-foot-btn" title="Atrasar legenda em 0.5s">+0.5s</button>
         </div>
-        <label class="track-foot-btn" style="cursor:pointer;">
+        <label class="track-foot-btn" style="cursor:pointer; margin-left:auto;">
           + .srt/.vtt
           <input id="localSubFileInput" type="file" accept=".srt,.vtt" hidden />
         </label>
@@ -1117,7 +1119,7 @@
   <div id="playerHarvesterSlot" class="player-harvester-slot" aria-hidden="true"></div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script src="./cloudAdapter.js?v=1.1.1"></script>
-  <script src="./app.js?v=1.1.1"></script>
+  <script src="./cloudAdapter.js?v=1.1.7"></script>
+  <script src="./app.js?v=1.1.7"></script>
 </body>
 </html>

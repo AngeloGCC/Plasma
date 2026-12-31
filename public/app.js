@@ -3006,7 +3006,7 @@
   }
 
   function focusActiveWebview() {
-    if (!isElectron || !state.player.webviewEl) return;
+    if (!isElectron || !state.player.webviewEl || !document.hasFocus()) return;
     try {
       state.player.webviewEl.focus();
       const wcId = getActiveWebviewId();
@@ -3240,6 +3240,8 @@
     state.player.kind = 'native';
     state.player.webviewEl = null;
     state.player.currentUrl = streamUrl;
+    state.player.harvestLastStream = '';
+    state.player.harvestLastEntry = null;
     $('playerLoadingBar').classList.add('hidden');
     $('btnPlayerAudio')?.classList.remove('hidden');
     $('btnPlayerCaptions')?.classList.remove('hidden');
@@ -3792,12 +3794,21 @@
     return srv.tv(item.tmdbId, season, episode, subHint, subFile, subLabel);
   }
 
+  function syncSubDelayUI() {
+    const val = Number(state.player.subDelay || 0);
+    const label = `${val >= 0 ? '+' : ''}${val.toFixed(1)}s`;
+    const span = $('subDelayValue');
+    if (span) span.textContent = label;
+    const inp = $('subDelayInput');
+    if (inp && document.activeElement !== inp) inp.value = val.toFixed(1);
+  }
+
   function shiftVttTimestamps(vttText, delaySec = 0) {
     const raw = String(vttText || '');
     const d = Number(delaySec || 0);
     if (!raw || Math.abs(d) < 0.05) return raw;
     const toSec = (ts) => {
-      const p = String(ts).trim().split(':').map(Number);
+      const p = String(ts).trim().replace(',', '.').split(':').map(Number);
       if (p.length === 3) return (p[0] * 3600) + (p[1] * 60) + p[2];
       if (p.length === 2) return (p[0] * 60) + p[1];
       return 0;
@@ -3810,15 +3821,53 @@
       return `${hh}:${mm}:${ss}`;
     };
     return raw.replace(
-      /((?:\d{2}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{2}:)?\d{2}:\d{2}\.\d{3})/g,
+      /((?:\d{2}:)?\d{2}:\d{2}[.,]\d{3})\s*-->\s*((?:\d{2}:)?\d{2}:\d{2}[.,]\d{3})/g,
       (_m, a, b) => `${fmt(toSec(a) + d)} --> ${fmt(toSec(b) + d)}`
     );
+  }
+
+  function shiftNativeTrackCuesInPlace(video, delaySec = 0) {
+    if (!video || !video.textTracks) return 0;
+    const d = Number(delaySec || 0);
+    let count = 0;
+    for (let i = 0; i < video.textTracks.length; i++) {
+      const track = video.textTracks[i];
+      if (track.mode !== 'showing' || !track.cues || !track.cues.length) continue;
+      // IMPORTANTE: track.cues é uma lista viva e ordenada; iterar direto enquanto altera startTime reordena e pula cues!
+      const snapshot = Array.from(track.cues);
+      let trackTouched = false;
+      for (let j = 0; j < snapshot.length; j++) {
+        const cue = snapshot[j];
+        if (typeof cue._plasmaOrigStart !== 'number') {
+          cue._plasmaOrigStart = cue.startTime;
+          cue._plasmaOrigEnd = cue.endTime;
+        }
+        try {
+          cue.startTime = Math.max(0, cue._plasmaOrigStart + d);
+          cue.endTime = Math.max(0, cue._plasmaOrigEnd + d);
+          trackTouched = true;
+          count += 1;
+        } catch {}
+      }
+      if (trackTouched) {
+        track.mode = 'hidden';
+        track.mode = 'showing';
+      }
+    }
+    return count;
   }
 
   let activeNativeSubBlobUrl = '';
   function applyVttToNativeVideo(vttText, label = 'Legenda', lang = 'pt', delaySec = state.player.subDelay) {
     const video = state.player.nativeVideoEl;
     if (!video) return false;
+    // Desativa legenda interna do hls.js para não duplicar/sobrepor à legenda externa deslocada!
+    if (state.player.hlsInstance) {
+      try {
+        state.player.hlsInstance.subtitleTrack = -1;
+        state.player.hlsInstance.subtitleDisplay = false;
+      } catch {}
+    }
     video.querySelectorAll('track[data-plasma-ext="1"]').forEach((t) => t.remove());
     Array.from(video.textTracks || []).forEach((t) => { t.mode = 'disabled'; });
     if (activeNativeSubBlobUrl) {
@@ -4314,7 +4363,7 @@
     const list = $('captionsPopoverList');
     const curLabel = state.player.activeSubLabel || 'Off';
     $('captionsPopoverCurrent').textContent = curLabel;
-    $('subDelayValue').textContent = `${state.player.subDelay >= 0 ? '+' : ''}${state.player.subDelay.toFixed(1)}s`;
+    syncSubDelayUI();
 
     const blocks = [];
     const isOff = state.player.activeSubKey === 'off';
@@ -4472,13 +4521,26 @@
   }
 
   async function reapplyExternalSubDelay() {
-    $('subDelayValue').textContent = `${state.player.subDelay >= 0 ? '+' : ''}${state.player.subDelay.toFixed(1)}s`;
-    if (!state.player.activeSubVtt) return;
+    syncSubDelayUI();
+    const d = Number(state.player.subDelay || 0);
+    const dir = d < 0 ? 'adiantada' : d > 0 ? 'atrasada' : 'original';
+    const lbl = `${d >= 0 ? '+' : ''}${d.toFixed(1)}s (${dir})`;
     if (state.player.kind === 'native' && state.player.nativeVideoEl) {
-      applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang, state.player.subDelay);
+      if (state.player.activeSubVtt) {
+        applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang, d);
+        toast(`Legenda: ${lbl}`, 'success');
+        return;
+      }
+      // Faixa embutida (HLS / Archive sem activeSubVtt): desloca cues in-place com snapshot
+      const shifted = shiftNativeTrackCuesInPlace(state.player.nativeVideoEl, d);
+      if (shifted > 0) {
+        toast(`Legenda: ${lbl} · ${shifted} falas`, 'success');
+        return;
+      }
+      toast(`Legenda: ${lbl} (nenhuma legenda ativa)`, 'info');
       return;
     }
-    if (!isElectron) return;
+    if (!state.player.activeSubVtt || !isElectron) return;
     const wcId = getActiveWebviewId();
     if (!wcId) return;
     await window.plasmaBridge.setPlayerSubtitleTrack(wcId, {
@@ -4486,9 +4548,10 @@
       label: state.player.activeSubLabel,
       language: state.player.activeSubLang,
       vttText: state.player.activeSubVtt,
-      delaySec: state.player.subDelay,
+      delaySec: d,
       cueStyle: state.prefs.subStyle,
     });
+    toast(`Legenda: ${lbl}`, 'success');
   }
 
   function formatBytes(bytes) {
@@ -7458,12 +7521,26 @@
       state.player.subDelay = Math.round((state.player.subDelay + 0.5) * 10) / 10;
       reapplyExternalSubDelay();
     };
-    $('subDelayValue').style.cursor = 'pointer';
-    $('subDelayValue').title = 'Clique para zerar o atraso (0.0s)';
-    $('subDelayValue').onclick = () => {
-      state.player.subDelay = 0;
-      reapplyExternalSubDelay();
-    };
+    if ($('btnSubDelayReset')) {
+      $('btnSubDelayReset').onclick = () => {
+        state.player.subDelay = 0;
+        reapplyExternalSubDelay();
+      };
+    }
+    if ($('subDelayInput')) {
+      const applyTypedDelay = () => {
+        const raw = String($('subDelayInput').value || '').replace(',', '.').trim();
+        const parsed = Number(raw);
+        if (!Number.isFinite(parsed)) { syncSubDelayUI(); return; }
+        state.player.subDelay = Math.round(parsed * 10) / 10;
+        reapplyExternalSubDelay();
+      };
+      $('subDelayInput').addEventListener('change', applyTypedDelay);
+      $('subDelayInput').addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { applyTypedDelay(); $('subDelayInput').blur(); }
+      });
+    }
     $('localSubFileInput').onchange = async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;

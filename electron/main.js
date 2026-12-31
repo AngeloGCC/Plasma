@@ -316,7 +316,7 @@ function attachPlayerProtection(contents) {
 
   // 6. Sincroniza tela cheia HTML5 do player dentro do <webview> com a janela principal do Electron
   contents.on('enter-html-full-screen', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
       mainWindow.setFullScreen(true);
       mainWindow.webContents.send('plasma:fullscreen-changed', true);
     }
@@ -862,15 +862,15 @@ ipcMain.handle('plasma:player-set-subtitle', async (_event, { webContentsId, mod
         let finalVtt = opts.vttText;
         if (opts.delaySec && Math.abs(opts.delaySec) >= 0.05) {
           const shiftTs = (ts) => {
-            const p = ts.split(':');
-            const sec = (Number(p[0]) * 3600) + (Number(p[1]) * 60) + Number(p[2]) + opts.delaySec;
-            const c = Math.max(0, sec);
+            const p = String(ts).trim().replace(',', '.').split(':').map(Number);
+            const rawSec = p.length === 3 ? (p[0] * 3600) + (p[1] * 60) + p[2] : (p.length === 2 ? (p[0] * 60) + p[1] : 0);
+            const c = Math.max(0, rawSec + opts.delaySec);
             const hh = String(Math.floor(c / 3600)).padStart(2, '0');
             const mm = String(Math.floor((c % 3600) / 60)).padStart(2, '0');
             const ss = (c % 60).toFixed(3).padStart(6, '0');
             return hh + ':' + mm + ':' + ss;
           };
-          finalVtt = finalVtt.replace(/(\\d{2}:\\d{2}:\\d{2}\\.\\d{3})\\s*-->\\s*(\\d{2}:\\d{2}:\\d{2}\\.\\d{3})/g, (_m, a, b) => shiftTs(a) + ' --> ' + shiftTs(b));
+          finalVtt = finalVtt.replace(/((?:\\d{2}:)?\\d{2}:\\d{2}[.,]\\d{3})\\s*-->\\s*((?:\\d{2}:)?\\d{2}:\\d{2}[.,]\\d{3})/g, (_m, a, b) => shiftTs(a) + ' --> ' + shiftTs(b));
         }
 
         const blob = new Blob([finalVtt], { type: 'text/vtt;charset=utf-8' });
@@ -1001,14 +1001,18 @@ ipcMain.handle('plasma:player-autoplay', async (_event, { webContentsId, allowCe
     try {
       const res = await f.executeJavaScript(autoPlayScript, true);
       if (res?.playing) {
-        try { wc.focus(); } catch {}
+        // Só foca o webview se o usuário estiver explicitamente com a janela do Plasma em foco
+        // (evita roubar foco / puxar de volta para o workspace do Plasma no Hyprland/Wayland).
+        if (allowCenterClick && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
+          try { wc.focus(); } catch {}
+        }
         return { started: true, playing: true };
       }
       if (res?.clicked) clicked = true;
     } catch {}
   }
 
-  if (clicked) {
+  if (clicked && allowCenterClick && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) {
     try { wc.focus(); } catch {}
   }
 
@@ -1017,6 +1021,9 @@ ipcMain.handle('plasma:player-autoplay', async (_event, { webContentsId, allowCe
 
 // Foca o <webview> para que pause/volume/teclado respondam no 1º clique (corrige bug do Vidsrc)
 ipcMain.handle('plasma:player-focus', (_event, { webContentsId } = {}) => {
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) {
+    return { ok: false, skipped: 'unfocused' };
+  }
   const wc = resolveTargetWebContents(webContentsId);
   if (wc && !wc.isDestroyed()) {
     try {
