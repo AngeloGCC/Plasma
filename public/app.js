@@ -3792,13 +3792,43 @@
     return srv.tv(item.tmdbId, season, episode, subHint, subFile, subLabel);
   }
 
-  function applyVttToNativeVideo(vttText, label = 'Legenda', lang = 'pt') {
+  function shiftVttTimestamps(vttText, delaySec = 0) {
+    const raw = String(vttText || '');
+    const d = Number(delaySec || 0);
+    if (!raw || Math.abs(d) < 0.05) return raw;
+    const toSec = (ts) => {
+      const p = String(ts).trim().split(':').map(Number);
+      if (p.length === 3) return (p[0] * 3600) + (p[1] * 60) + p[2];
+      if (p.length === 2) return (p[0] * 60) + p[1];
+      return 0;
+    };
+    const fmt = (sec) => {
+      const c = Math.max(0, sec);
+      const hh = String(Math.floor(c / 3600)).padStart(2, '0');
+      const mm = String(Math.floor((c % 3600) / 60)).padStart(2, '0');
+      const ss = (c % 60).toFixed(3).padStart(6, '0');
+      return `${hh}:${mm}:${ss}`;
+    };
+    return raw.replace(
+      /((?:\d{2}:)?\d{2}:\d{2}\.\d{3})\s*-->\s*((?:\d{2}:)?\d{2}:\d{2}\.\d{3})/g,
+      (_m, a, b) => `${fmt(toSec(a) + d)} --> ${fmt(toSec(b) + d)}`
+    );
+  }
+
+  let activeNativeSubBlobUrl = '';
+  function applyVttToNativeVideo(vttText, label = 'Legenda', lang = 'pt', delaySec = state.player.subDelay) {
     const video = state.player.nativeVideoEl;
     if (!video) return false;
     video.querySelectorAll('track[data-plasma-ext="1"]').forEach((t) => t.remove());
     Array.from(video.textTracks || []).forEach((t) => { t.mode = 'disabled'; });
+    if (activeNativeSubBlobUrl) {
+      try { URL.revokeObjectURL(activeNativeSubBlobUrl); } catch {}
+      activeNativeSubBlobUrl = '';
+    }
     if (!vttText) return true;
-    const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt;charset=utf-8' }));
+    const finalVtt = shiftVttTimestamps(vttText, delaySec);
+    const blobUrl = URL.createObjectURL(new Blob([finalVtt], { type: 'text/vtt;charset=utf-8' }));
+    activeNativeSubBlobUrl = blobUrl;
     const tr = document.createElement('track');
     tr.dataset.plasmaExt = '1';
     tr.kind = 'subtitles';
@@ -3806,11 +3836,13 @@
     tr.srclang = lang;
     tr.src = blobUrl;
     tr.default = true;
+    const show = () => {
+      try { if (tr.track) tr.track.mode = 'showing'; } catch {}
+    };
+    tr.addEventListener('load', show, { once: true });
     video.appendChild(tr);
-    setTimeout(() => {
-      const tracks = video.textTracks;
-      if (tracks && tracks.length) tracks[tracks.length - 1].mode = 'showing';
-    }, 120);
+    show();
+    setTimeout(show, 80);
     return true;
   }
 
@@ -4441,7 +4473,12 @@
 
   async function reapplyExternalSubDelay() {
     $('subDelayValue').textContent = `${state.player.subDelay >= 0 ? '+' : ''}${state.player.subDelay.toFixed(1)}s`;
-    if (!state.player.activeSubVtt || !isElectron) return;
+    if (!state.player.activeSubVtt) return;
+    if (state.player.kind === 'native' && state.player.nativeVideoEl) {
+      applyVttToNativeVideo(state.player.activeSubVtt, state.player.activeSubLabel, state.player.activeSubLang, state.player.subDelay);
+      return;
+    }
+    if (!isElectron) return;
     const wcId = getActiveWebviewId();
     if (!wcId) return;
     await window.plasmaBridge.setPlayerSubtitleTrack(wcId, {
@@ -7419,6 +7456,12 @@
     };
     $('btnSubDelayPlus').onclick = () => {
       state.player.subDelay = Math.round((state.player.subDelay + 0.5) * 10) / 10;
+      reapplyExternalSubDelay();
+    };
+    $('subDelayValue').style.cursor = 'pointer';
+    $('subDelayValue').title = 'Clique para zerar o atraso (0.0s)';
+    $('subDelayValue').onclick = () => {
+      state.player.subDelay = 0;
       reapplyExternalSubDelay();
     };
     $('localSubFileInput').onchange = async (e) => {
