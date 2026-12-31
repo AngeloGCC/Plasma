@@ -813,6 +813,9 @@ function isAdultText(text = '') {
 
 function mapTmdbItem(r, fallbackType = 'movie') {
   const type = r.media_type === 'movie' || r.media_type === 'tv' ? r.media_type : r.title ? 'movie' : fallbackType;
+  const genreIds = Array.isArray(r.genre_ids) ? r.genre_ids.map(Number) : [];
+  const origLang = String(r.original_language || '').toLowerCase();
+  const isAnime = genreIds.includes(16) && ['ja', 'zh', 'ko'].includes(origLang);
   return {
     tmdbId: Number(r.id),
     type,
@@ -823,6 +826,9 @@ function mapTmdbItem(r, fallbackType = 'movie') {
     backdrop: r.backdrop_path ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}` : '',
     overview: r.overview || '',
     rating: Number(r.vote_average || 0),
+    originalLanguage: origLang,
+    genreIds,
+    isAnime,
   };
 }
 
@@ -917,6 +923,41 @@ async function handleApi(req, res, urlObj) {
   if (method === 'OPTIONS') {
     res.writeHead(204);
     return res.end();
+  }
+
+  // ===== ReAnime: embed oficial (flixcloud.cc/e/...) para animes cujo HLS direto é encriptado =====
+  if (pathname === '/api/reanime/embed' && method === 'GET') {
+    const anilistId = String(urlObj.searchParams.get('anilistId') || '').trim();
+    const ep = Math.max(1, Number(urlObj.searchParams.get('ep') || 1));
+    const type = String(urlObj.searchParams.get('type') || 'sub').toLowerCase() === 'dub' ? 'dub' : 'sub';
+    if (!/^\d+$/.test(anilistId)) return sendError(res, 400, 'anilistId inválido.');
+    try {
+      const up = await fetch(`https://reanime.cz/api/flix/${encodeURIComponent(anilistId)}/${ep}`, {
+        headers: { Accept: 'application/json', Referer: 'https://reanime.cz/' },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!up.ok) return sendError(res, 502, `reanime HTTP ${up.status}`);
+      const data = await up.json();
+      const all = Array.isArray(data?.servers) ? data.servers : [];
+      const matching = all.filter((s) => String(s?.dataType || '').toLowerCase() === type && /^https:\/\//i.test(String(s?.dataLink || '')));
+      if (!matching.length) return sendError(res, 404, `ReAnime sem servidor ${type.toUpperCase()} para este episódio.`);
+      const chosen =
+        matching.find((s) => !s.hardsub && /^HD-1$/i.test(String(s.serverName || ''))) ||
+        matching.find((s) => !s.hardsub && /^HD-2$/i.test(String(s.serverName || ''))) ||
+        matching.find((s) => !s.hardsub) ||
+        matching[0];
+      return sendJson(res, 200, {
+        anilistId: Number(anilistId),
+        ep,
+        type,
+        url: chosen.dataLink,
+        server: chosen.serverName || '',
+        hardsub: Boolean(chosen.hardsub),
+        servers: matching.map((s) => ({ serverName: s.serverName, dataLink: s.dataLink, hardsub: Boolean(s.hardsub) })),
+      });
+    } catch (e) {
+      return sendError(res, 502, `reanime: ${e.message || e}`);
+    }
   }
 
   // ===== Kuhi: fontes diretas de anime (m3u8 sem iframe, sub/dub) =====
@@ -1250,6 +1291,118 @@ async function handleApi(req, res, urlObj) {
     };
 
     return doRelay(rawTarget);
+  }
+
+  // ---------- Stremio addons: streams de filmes/séries/desenhos (torrents + diretos) ----------
+  function stremioDetectLangs(title) {
+    const t = String(title || '');
+    const langs = new Set();
+    const add = (re, code) => { if (re.test(t)) langs.add(code); };
+    add(/\b(eng|english)\b|\bEN\b(?=[\/\s.]|$)/i, 'en');
+    add(/\b(ita|italian|italiano)\b/i, 'it');
+    add(/\b(fre|french|franc[eê]s)\b|\bFRA\b/i, 'fr');
+    add(/\b(ger|german|deutsch|alem[aã]o)\b|\bDEU\b/i, 'de');
+    add(/\b(spa|spanish|espanhol|castellano)\b|\bESP\b|\bes-419\b/i, 'es');
+    add(/\b(jpn|japanese|japon[eê]s)\b|\bJPN\b/i, 'ja');
+    add(/\b(rus[sse]?)\b/i, 'ru');
+    add(/\b(kor(ean)?)\b/i, 'ko');
+    add(/\b(chi|chinese|mandarim|zho)\b/i, 'zh');
+    add(/\bhin(d[ií])?\b/i, 'hi');
+    add(/\bpol(ish)?\b/i, 'pl');
+    add(/\bukr\b/i, 'uk');
+    add(/\btelugu\b|\bTEL\b/i, 'te');
+    add(/\btamil\b|\bTAM\b/i, 'ta');
+    const isPt = /\b(pob|pt[-. ]?br|portugu[eê]s|portuguese|nacional|naciona)\b/i.test(t) || /\bPT\b(?![-\s.]?PT)/i.test(t);
+    if (isPt) langs.add('pt-BR');
+    const dubbed = /dublado|dubl\b/i.test(t) || (isPt && /dub/i.test(t) && !/legendado/i.test(t));
+    const legendado = /legendado/i.test(t);
+    const multi = /\bmulti\b/i.test(t);
+    return { langs: [...langs], dubbed, legendado, multi };
+  }
+
+  function stremioBuildMagnet(st) {
+    if (st.url && /^https?:/i.test(st.url)) return null;
+    if (!st.infoHash) return null;
+    const trk = (st.sources || [])
+      .map((x) => String(x).replace(/^tracker:/, ''))
+      .filter((x) => /^(udp|https?):/i.test(x))
+      .map((x) => `&tr=${encodeURIComponent(x)}`)
+      .join('');
+    return `magnet:?xt=urn:btih:${st.infoHash}&dn=${encodeURIComponent(String(st.title || '').split('\n')[0] || 'video')}${trk}`;
+  }
+
+  if (pathname === '/api/stremio/streams' && method === 'GET') {
+    if (isKidsProfile(req)) return sendError(res, 403, 'Torrent indisponível no perfil infantil.');
+    const type = urlObj.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
+    const tmdbId = String(urlObj.searchParams.get('tmdbId') || '').trim();
+    const season = Math.max(1, Number(urlObj.searchParams.get('season') || 1));
+    const episode = Math.max(1, Number(urlObj.searchParams.get('episode') || 1));
+    const lang = String(urlObj.searchParams.get('lang') || 'all').toLowerCase();
+    if (!/^\d+$/.test(tmdbId)) return sendError(res, 400, 'tmdbId inválido');
+    try {
+      const ext = await fetchTmdbJson(`${type}/${tmdbId}/external_ids`);
+      const imdbId = String(ext?.imdb_id || '').trim();
+      if (!imdbId) return sendJson(res, 200, { imdbId: '', streams: [] });
+      const addonList = String(getSetting('stremio_addons', 'https://torrentio.strem.fun') || '')
+        .split(',').map((x) => x.trim().replace(/\/$/, '')).filter(Boolean).slice(0, 6);
+      const path = type === 'tv' ? `series/${imdbId}:${season}:${episode}` : `movie/${imdbId}`;
+      const all = [];
+      await Promise.all(addonList.map(async (base) => {
+        const name = base.replace(/^https?:\/\//, '').split('.')[0];
+        try {
+          const r = await fetch(`${base}/stream/${path}.json`, { headers: { Accept: 'application/json' } });
+          if (!r.ok) return;
+          const j = await r.json();
+          for (const st of (j.streams || [])) {
+            const rawTitle = String(st.title || '');
+            const rawName = String(st.name || '');
+            const { langs, dubbed, legendado, multi } = stremioDetectLangs(rawTitle);
+            const direct = st.url && /^https?:/i.test(st.url) ? String(st.url) : null;
+            const magnet = stremioBuildMagnet(st);
+            if (!direct && !magnet) continue;
+            const seedMatch = rawTitle.match(/👤\s*(\d+)/);
+            const seeders = seedMatch ? Number(seedMatch[1]) : (direct ? 999 : 0);
+            const qualMatch = `${rawName} ${rawTitle}`.match(/\b(2160p|4k|1080p|720p|480p|bluray|webrip|web-dl|dvdrip|tvrip)\b/i);
+            const quality = qualMatch ? qualMatch[1].toUpperCase() : '';
+            all.push({
+              addon: name,
+              title: rawTitle.split('\n')[0].slice(0, 140),
+              langs, dubbed, legendado, multi,
+              direct, magnet,
+              seeders,
+              quality,
+              size: String(rawTitle.match(/([\d.]+\s*[GM]B)/i)?.[1] || ''),
+            });
+          }
+        } catch {}
+      }));
+      let streams = all;
+      if (lang && lang !== 'all') {
+        const base = lang.split('-')[0];
+        const scored = all.map((it) => {
+          let score = 2;
+          if (it.langs.includes(lang)) score = 0;
+          else if (it.langs.some((l) => l.split('-')[0] === base)) score = 1;
+          else if (it.multi) score = 1.5;
+          return { it, score };
+        });
+        streams = scored
+          .sort((a, b) => {
+            // Prioriza fontes com seeders > 0 ou diretas, respeitando idioma quando ambos têm seeders
+            const aAlive = a.it.direct || (a.it.seeders || 0) > 0 ? 0 : 1;
+            const bAlive = b.it.direct || (b.it.seeders || 0) > 0 ? 0 : 1;
+            if (aAlive !== bAlive) return aAlive - bAlive;
+            if (a.score !== b.score) return a.score - b.score;
+            return (b.it.seeders || 0) - (a.it.seeders || 0);
+          })
+          .map((x) => x.it);
+      } else {
+        streams = all.slice().sort((a, b) => (b.seeders || 0) - (a.seeders || 0));
+      }
+      return sendJson(res, 200, { imdbId, lang, addons: addonList, total: streams.length, streams: streams.slice(0, 60) });
+    } catch (err) {
+      return sendError(res, 502, `Stremio: ${err.message}`);
+    }
   }
 
   // ---------- Login Obrigatório (Apenas Username 10 dígitos + Senha 6 dígitos) ----------
@@ -2279,118 +2432,6 @@ async function handleApi(req, res, urlObj) {
   }
 
   // TV Seasons
-  // ---------- Stremio addons: streams de filmes/séries/desenhos (torrents + diretos) ----------
-  function stremioDetectLangs(title) {
-    const t = String(title || '');
-    const langs = new Set();
-    const add = (re, code) => { if (re.test(t)) langs.add(code); };
-    add(/\b(eng|english)\b|\bEN\b(?=[\/\s.]|$)/i, 'en');
-    add(/\b(ita|italian|italiano)\b/i, 'it');
-    add(/\b(fre|french|franc[eê]s)\b|\bFRA\b/i, 'fr');
-    add(/\b(ger|german|deutsch|alem[aã]o)\b|\bDEU\b/i, 'de');
-    add(/\b(spa|spanish|espanhol|castellano)\b|\bESP\b|\bes-419\b/i, 'es');
-    add(/\b(jpn|japanese|japon[eê]s)\b|\bJPN\b/i, 'ja');
-    add(/\b(rus[sse]?)\b/i, 'ru');
-    add(/\b(kor(ean)?)\b/i, 'ko');
-    add(/\b(chi|chinese|mandarim|zho)\b/i, 'zh');
-    add(/\bhin(d[ií])?\b/i, 'hi');
-    add(/\bpol(ish)?\b/i, 'pl');
-    add(/\bukr\b/i, 'uk');
-    add(/\btelugu\b|\bTEL\b/i, 'te');
-    add(/\btamil\b|\bTAM\b/i, 'ta');
-    const isPt = /\b(pob|pt[-. ]?br|portugu[eê]s|portuguese|nacional|naciona)\b/i.test(t) || /\bPT\b(?![-\s.]?PT)/i.test(t);
-    if (isPt) langs.add('pt-BR');
-    const dubbed = /dublado|dubl\b/i.test(t) || (isPt && /dub/i.test(t) && !/legendado/i.test(t));
-    const legendado = /legendado/i.test(t);
-    const multi = /\bmulti\b/i.test(t);
-    return { langs: [...langs], dubbed, legendado, multi };
-  }
-
-  function stremioBuildMagnet(st) {
-    if (st.url && /^https?:/i.test(st.url)) return null;
-    if (!st.infoHash) return null;
-    const trk = (st.sources || [])
-      .map((x) => String(x).replace(/^tracker:/, ''))
-      .filter((x) => /^(udp|https?):/i.test(x))
-      .map((x) => `&tr=${encodeURIComponent(x)}`)
-      .join('');
-    return `magnet:?xt=urn:btih:${st.infoHash}&dn=${encodeURIComponent(String(st.title || '').split('\n')[0] || 'video')}${trk}`;
-  }
-
-  if (pathname === '/api/stremio/streams' && method === 'GET') {
-    if (isKidsProfile(req)) return sendError(res, 403, 'Torrent indisponível no perfil infantil.');
-    const type = urlObj.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
-    const tmdbId = String(urlObj.searchParams.get('tmdbId') || '').trim();
-    const season = Math.max(1, Number(urlObj.searchParams.get('season') || 1));
-    const episode = Math.max(1, Number(urlObj.searchParams.get('episode') || 1));
-    const lang = String(urlObj.searchParams.get('lang') || 'all').toLowerCase();
-    if (!/^\d+$/.test(tmdbId)) return sendError(res, 400, 'tmdbId inválido');
-    try {
-      const ext = await fetchTmdbJson(`${type}/${tmdbId}/external_ids`);
-      const imdbId = String(ext?.imdb_id || '').trim();
-      if (!imdbId) return sendJson(res, 200, { imdbId: '', streams: [] });
-      const addonList = String(getSetting('stremio_addons', 'https://torrentio.strem.fun') || '')
-        .split(',').map((x) => x.trim().replace(/\/$/, '')).filter(Boolean).slice(0, 6);
-      const path = type === 'tv' ? `series/${imdbId}:${season}:${episode}` : `movie/${imdbId}`;
-      const all = [];
-      await Promise.all(addonList.map(async (base) => {
-        const name = base.replace(/^https?:\/\//, '').split('.')[0];
-        try {
-          const r = await fetch(`${base}/stream/${path}.json`, { headers: { Accept: 'application/json' } });
-          if (!r.ok) return;
-          const j = await r.json();
-          for (const st of (j.streams || [])) {
-            const rawTitle = String(st.title || '');
-            const rawName = String(st.name || '');
-            const { langs, dubbed, legendado, multi } = stremioDetectLangs(rawTitle);
-            const direct = st.url && /^https?:/i.test(st.url) ? String(st.url) : null;
-            const magnet = stremioBuildMagnet(st);
-            if (!direct && !magnet) continue;
-            const seedMatch = rawTitle.match(/👤\s*(\d+)/);
-            const seeders = seedMatch ? Number(seedMatch[1]) : (direct ? 999 : 0);
-            const qualMatch = `${rawName} ${rawTitle}`.match(/\b(2160p|4k|1080p|720p|480p|bluray|webrip|web-dl|dvdrip|tvrip)\b/i);
-            const quality = qualMatch ? qualMatch[1].toUpperCase() : '';
-            all.push({
-              addon: name,
-              title: rawTitle.split('\n')[0].slice(0, 140),
-              langs, dubbed, legendado, multi,
-              direct, magnet,
-              seeders,
-              quality,
-              size: String(rawTitle.match(/([\d.]+\s*[GM]B)/i)?.[1] || ''),
-            });
-          }
-        } catch {}
-      }));
-      let streams = all;
-      if (lang && lang !== 'all') {
-        const base = lang.split('-')[0];
-        const scored = all.map((it) => {
-          let score = 2;
-          if (it.langs.includes(lang)) score = 0;
-          else if (it.langs.some((l) => l.split('-')[0] === base)) score = 1;
-          else if (it.multi) score = 1.5;
-          return { it, score };
-        });
-        streams = scored
-          .sort((a, b) => {
-            // Prioriza fontes com seeders > 0 ou diretas, respeitando idioma quando ambos têm seeders
-            const aAlive = a.it.direct || (a.it.seeders || 0) > 0 ? 0 : 1;
-            const bAlive = b.it.direct || (b.it.seeders || 0) > 0 ? 0 : 1;
-            if (aAlive !== bAlive) return aAlive - bAlive;
-            if (a.score !== b.score) return a.score - b.score;
-            return (b.it.seeders || 0) - (a.it.seeders || 0);
-          })
-          .map((x) => x.it);
-      } else {
-        streams = all.slice().sort((a, b) => (b.seeders || 0) - (a.seeders || 0));
-      }
-      return sendJson(res, 200, { imdbId, lang, addons: addonList, total: streams.length, streams: streams.slice(0, 60) });
-    } catch (err) {
-      return sendError(res, 502, `Stremio: ${err.message}`);
-    }
-  }
-
   if (pathname === '/api/stremio/addons' && method === 'GET') {
     return sendJson(res, 200, { addons: String(getSetting('stremio_addons', 'https://torrentio.strem.fun') || '') });
   }
@@ -2454,7 +2495,7 @@ async function handleApi(req, res, urlObj) {
     if (!tmdbId || !/^\d+$/.test(tmdbId)) return sendError(res, 400, 'tmdbId inválido.');
     if (!getTmdbKey()) return sendError(res, 400, 'Chave TMDB obrigatória.');
     try {
-      const data = await fetchTmdbJson(`${type}/${tmdbId}?append_to_response=credits,recommendations,similar,keywords`);
+      const data = await fetchTmdbJson(`${type}/${tmdbId}?append_to_response=credits,recommendations,similar,keywords,translations,alternative_titles`);
       const crew = Array.isArray(data.credits?.crew) ? data.credits.crew : [];
       const directors =
         type === 'movie'
@@ -2566,11 +2607,26 @@ async function handleApi(req, res, urlObj) {
         .slice(0, 18)
         .map((e) => ({ ...e.item, relatedReason: e.reasonTag }));
 
+      const trList = Array.isArray(data.translations?.translations) ? data.translations.translations : [];
+      const enTr = trList.find((t) => t.iso_639_1 === 'en' && (t.data?.name || t.data?.title));
+      const englishTitle = String(enTr?.data?.name || enTr?.data?.title || '').trim();
+      const rawAltList = Array.isArray(data.alternative_titles?.results)
+        ? data.alternative_titles.results
+        : (Array.isArray(data.alternative_titles?.titles) ? data.alternative_titles.titles : []);
+      const altTitles = [...new Set(
+        rawAltList
+          .filter((x) => ['JP', 'US', 'GB', 'EN'].includes(String(x.iso_3166_1 || '').toUpperCase()))
+          .map((x) => String(x.title || x.name || '').trim())
+          .filter(Boolean)
+      )].slice(0, 8);
+
       return sendJson(res, 200, {
         tmdbId: Number(data.id),
         type,
         title: data.title || data.name || '',
         originalTitle: data.original_title || data.original_name || '',
+        englishTitle,
+        altTitles,
         tagline: data.tagline || '',
         overview: data.overview || '',
         rating: Number(data.vote_average || 0),
@@ -2845,7 +2901,8 @@ async function handleApi(req, res, urlObj) {
     return { videos, subtitles, totalDurationSec };
   }
 
-  async function resolveArchiveMatch({ title = '', originalTitle = '', year = '', runtime = 0 } = {}) {
+  async function resolveArchiveMatch({ title = '', originalTitle = '', altTitles = [], type = 'movie', year = '', runtime = 0 } = {}) {
+    const isTv = type === 'tv';
     const rawTargets = [];
     const pushTarget = (t) => {
       const clean = String(t || '').replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -2853,6 +2910,15 @@ async function handleApi(req, res, urlObj) {
     };
     pushTarget(originalTitle);
     pushTarget(title);
+    // Coloca altTitles mais específicos primeiro (evita que "Robin Hood" genérico abafe "Robin Hood no Daibouken")
+    const sortedAlts = (Array.isArray(altTitles) ? altTitles : [])
+      .map((x) => String(x || '').trim())
+      .filter((x) => x.length >= 3)
+      .sort((a, b) => b.length - a.length);
+    for (const at of sortedAlts) {
+      if (rawTargets.length >= 6) break;
+      pushTarget(at);
+    }
     const targetYear = /^\d{4}/.test(String(year || '')) ? Number(String(year).slice(0, 4)) : 0;
     const SEQUEL_SUBTITLE_RE = /\b(part|parte|chapter|cap[ií]tulo|vol|volume|episode|epis[oó]dio|book|livro|\d+|ii|iii|iv|v|vi|returns|reloaded|revolutions|resurrection|forever|begins|rises|revenge|awakens|strikes)\b/i;
     for (const base of [...rawTargets]) {
@@ -2877,7 +2943,7 @@ async function handleApi(req, res, urlObj) {
       'NOT collection:(adult* OR erotica* OR xxx* OR porn* OR nsfw* OR stag_films)',
       'NOT subject:(porn* OR erotica OR xxx OR nsfw OR hentai)',
     ];
-    const phraseTerms = rawTargets.slice(0, 4).map((t) => `title:("${t.replace(/"/g, ' ')}")`);
+    const phraseTerms = rawTargets.slice(0, 6).map((t) => `title:("${t.replace(/"/g, ' ')}")`);
     const titleClause = `(${phraseTerms.join(' OR ')})`;
 
     const runQuery = async (extraParts, rows = 16) => {
@@ -2931,13 +2997,20 @@ async function handleApi(req, res, urlObj) {
       const normClean = archiveNormTitle(archiveCleanDocTitle(docTitle));
       const stripFull = archiveStripArticle(normFull);
       const stripClean = archiveStripArticle(normClean);
+      const pipeSegments = docTitle.includes('|')
+        ? docTitle.split('|').map((seg) => archiveNormTitle(archiveCleanDocTitle(seg))).filter(Boolean)
+        : [];
+      const pipeStripped = pipeSegments.map((seg) => archiveStripArticle(seg));
 
       let titleScore = 0;
       let exactTitle = false;
       for (const nt of normTargets) {
         const st = archiveStripArticle(nt);
         if (!st) continue;
-        if (normClean === nt || normFull === nt || stripClean === st || stripFull === st) {
+        if (
+          normClean === nt || normFull === nt || stripClean === st || stripFull === st ||
+          pipeSegments.includes(nt) || pipeStripped.includes(st)
+        ) {
           titleScore = Math.max(titleScore, 65);
           exactTitle = true;
         } else if (st.length >= 4 && (` ${normFull} `.includes(` ${st} `) || ` ${normClean} `.includes(` ${st} `))) {
@@ -3008,7 +3081,7 @@ async function handleApi(req, res, urlObj) {
     }
 
     scoredDocs.sort((a, b) => b.preScore - a.preScore);
-    const shortlist = scoredDocs.slice(0, 5);
+    const shortlist = scoredDocs.slice(0, 8);
     if (!shortlist.length) return { best: null, candidates: [] };
 
     const minDurSec = targetYear > 0 && targetYear < 1930 ? 300 : 1500;
@@ -3024,6 +3097,10 @@ async function handleApi(req, res, urlObj) {
             if (!videos.length) return null;
             // Rejeita clipes/trailers curtos (quando duração conhecida é inferior ao mínimo)
             if (totalDurationSec > 0 && totalDurationSec < minDurSec) return null;
+            // Para séries (type=tv), rejeita filmes únicos cuja duração é >2.2x a de um episódio curto
+            if (isTv && videos.length === 1 && expectedSec > 0 && expectedSec <= 2400 && totalDurationSec > expectedSec * 2.2) {
+              return null;
+            }
             // Evita arquivos minúsculos (< 15 MB) que quase sempre são trailers ou intros
             const totalBytes = videos.reduce((s, v) => s + (v.size || 0), 0);
             if (totalBytes > 0 && totalBytes < 15 * 1024 * 1024 && totalDurationSec < minDurSec) return null;
@@ -3035,7 +3112,8 @@ async function handleApi(req, res, urlObj) {
               const ratio = totalDurationSec / expectedSec;
               if (ratio >= 0.65 && ratio <= 1.4) bonus += 14;
             }
-            if (videos.length === 1) bonus += 4;
+            if (isTv && videos.length >= 2) bonus += 25;
+            else if (!isTv && videos.length === 1) bonus += 4;
             return {
               ...cand,
               source: 'archive',
@@ -3061,11 +3139,13 @@ async function handleApi(req, res, urlObj) {
   if (pathname === '/api/archive/match' && method === 'GET') {
     const title = String(urlObj.searchParams.get('title') || '').trim();
     const originalTitle = String(urlObj.searchParams.get('originalTitle') || '').trim();
+    const altTitles = String(urlObj.searchParams.get('altTitles') || '').split('||').map((x) => x.trim()).filter(Boolean).slice(0, 6);
+    const type = urlObj.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
     const year = String(urlObj.searchParams.get('year') || '').trim();
     const runtime = Number(urlObj.searchParams.get('runtime') || 0);
-    if (!title && !originalTitle) return sendJson(res, 200, { best: null, candidates: [] });
+    if (!title && !originalTitle && !altTitles.length) return sendJson(res, 200, { best: null, candidates: [] });
     try {
-      const result = await resolveArchiveMatch({ title, originalTitle, year, runtime });
+      const result = await resolveArchiveMatch({ title, originalTitle, altTitles, type, year, runtime });
       return sendJson(res, 200, result);
     } catch (err) {
       return sendError(res, 502, `Erro ao buscar correspondência no Archive: ${err.message}`);

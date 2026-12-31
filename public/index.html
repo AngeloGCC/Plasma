@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#06060a" />
-  <link rel="stylesheet" href="./styles.css?v=1.1.7" />
+  <link rel="stylesheet" href="./styles.css?v=1.1.14" />
 </head>
 <body>
   <div class="ambient-glow" aria-hidden="true"></div>
@@ -686,6 +686,12 @@
                   <input id="subBgOpRange" type="range" min="0" max="1" step="0.05" value="0.72" />
                 </label>
               </div>
+              <div style="margin-top:10px;">
+                <label>
+                  <span>Altura na tela (<strong id="subBottomVal">4%</strong>)</span>
+                  <input id="subBottomRange" type="range" min="0" max="85" step="1" value="4" />
+                </label>
+              </div>
               <div class="settings-actions">
                 <button type="button" id="btnSaveSubPrefs" class="btn btn-accent btn-sm">Salvar estilo das legendas</button>
                 <label class="muted small" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; margin-left:auto;">
@@ -916,19 +922,75 @@
         </div>
         <span id="captionsPopoverCurrent" class="track-popover-current">Off</span>
       </div>
-      <div id="captionsPopoverList" class="track-popover-list" style="max-height:52vh; margin-top:6px;"></div>
-      <div class="track-popover-foot" style="padding:10px 0 0; margin-top:8px; border-top:1px solid var(--border); flex-wrap:wrap; gap:8px;">
-        <div class="sub-delay-ctrl" title="Sincronizar atraso da legenda (negativo adianta, positivo atrasa)" style="gap:4px;">
-          <button type="button" id="btnSubDelayMinus" class="track-foot-btn" title="Adiantar legenda em 0.5s">-0.5s</button>
-          <input id="subDelayInput" type="number" step="0.5" value="0.0" aria-label="Atraso da legenda em segundos" title="Digite o ajuste em segundos (ex.: -2.5 ou 3.0) e aperte Enter" style="width:62px; text-align:center; background:rgba(255,255,255,0.08); border:1px solid var(--border); color:#fff; border-radius:6px; padding:4px 4px; font-size:0.78rem;" />
-          <span id="subDelayValue" class="muted small" style="display:none;">0.0s</span>
-          <button type="button" id="btnSubDelayReset" class="track-foot-btn" title="Zerar atraso (0.0s)">0s</button>
-          <button type="button" id="btnSubDelayPlus" class="track-foot-btn" title="Atrasar legenda em 0.5s">+0.5s</button>
+      <div style="display:flex; gap:6px; margin-top:8px;">
+        <button type="button" id="btnCapTabTracks" class="chip active" style="flex:1; justify-content:center; padding:6px 10px; font-size:0.8rem;">Faixas &amp; Tempo</button>
+        <button type="button" id="btnCapTabStyle" class="chip" style="flex:1; justify-content:center; padding:6px 10px; font-size:0.8rem;">🎨 Estilo &amp; Altura</button>
+      </div>
+      <div id="capPaneTracks">
+        <div id="captionsPopoverList" class="track-popover-list" style="max-height:46vh; margin-top:6px;"></div>
+        <div class="track-popover-foot" style="padding:10px 0 0; margin-top:8px; border-top:1px solid var(--border); flex-wrap:wrap; gap:8px;">
+          <div class="sub-delay-ctrl" title="Sincronizar atraso da legenda (negativo adianta, positivo atrasa)" style="gap:4px;">
+            <button type="button" id="btnSubDelayMinus" class="track-foot-btn" title="Adiantar legenda em 0.5s">-0.5s</button>
+            <input id="subDelayInput" type="number" step="0.5" value="0.0" aria-label="Atraso da legenda em segundos" title="Digite o ajuste em segundos (ex.: -2.5 ou 3.0) e aperte Enter" style="width:62px; text-align:center; background:rgba(255,255,255,0.08); border:1px solid var(--border); color:#fff; border-radius:6px; padding:4px 4px; font-size:0.78rem;" />
+            <span id="subDelayValue" class="muted small" style="display:none;">0.0s</span>
+            <button type="button" id="btnSubDelayReset" class="track-foot-btn" title="Zerar atraso (0.0s)">0s</button>
+            <button type="button" id="btnSubDelayPlus" class="track-foot-btn" title="Atrasar legenda em 0.5s">+0.5s</button>
+          </div>
+          <label class="track-foot-btn" style="cursor:pointer; margin-left:auto;">
+            + .srt/.vtt
+            <input id="localSubFileInput" type="file" accept=".srt,.vtt" hidden />
+          </label>
         </div>
-        <label class="track-foot-btn" style="cursor:pointer; margin-left:auto;">
-          + .srt/.vtt
-          <input id="localSubFileInput" type="file" accept=".srt,.vtt" hidden />
-        </label>
+      </div>
+      <div id="capPaneStyle" class="hidden" style="margin-top:10px; max-height:58vh; overflow-y:auto;">
+        <div class="sub-preview-box" style="min-height:64px; padding:10px; display:flex; align-items:flex-end; justify-content:center;">
+          <span id="pSubPreviewText">Exemplo de legenda</span>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px;">
+          <label class="small muted" style="display:flex; flex-direction:column; gap:4px;">
+            <span>Tamanho (<strong id="pSubSizeVal">1.05x</strong>)</span>
+            <input id="pSubSizeRange" type="range" min="0.7" max="2.2" step="0.05" value="1.05" />
+          </label>
+          <label class="small muted" style="display:flex; flex-direction:column; gap:4px;">
+            <span>Altura (<strong id="pSubBottomVal">4%</strong>)</span>
+            <input id="pSubBottomRange" type="range" min="0" max="85" step="1" value="4" />
+          </label>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px;">
+          <label class="small muted" style="display:flex; flex-direction:column; gap:4px;">
+            <span>Fonte</span>
+            <select id="pSubFontSelect" style="background:rgba(255,255,255,0.08); border:1px solid var(--border); color:#fff; border-radius:8px; padding:6px;">
+              <option value="Inter, -apple-system, sans-serif">Padrão (Sans)</option>
+              <option value="Georgia, serif">Serifa</option>
+              <option value="monospace">Monoespaçada</option>
+              <option value="Arial, sans-serif">Arial</option>
+            </select>
+          </label>
+          <label class="small muted" style="display:flex; flex-direction:column; gap:4px;">
+            <span>Cor do texto</span>
+            <input id="pSubColorInput" type="color" value="#ffffff" style="height:32px; width:100%;" />
+          </label>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:10px;">
+          <label class="small muted" style="display:flex; flex-direction:column; gap:4px;">
+            <span>Opacidade texto (<strong id="pSubTextOpVal">100%</strong>)</span>
+            <input id="pSubTextOpRange" type="range" min="0.3" max="1" step="0.05" value="1" />
+          </label>
+          <label class="small muted" style="display:flex; flex-direction:column; gap:4px;">
+            <span>Opacidade fundo (<strong id="pSubBgOpVal">72%</strong>)</span>
+            <input id="pSubBgOpRange" type="range" min="0" max="1" step="0.05" value="0.72" />
+          </label>
+        </div>
+        <div style="display:grid; grid-template-columns:1fr auto; gap:10px; margin-top:10px; align-items:end;">
+          <label class="small muted" style="display:flex; flex-direction:column; gap:4px;">
+            <span>Cor do fundo</span>
+            <input id="pSubBgColorInput" type="color" value="#000000" style="height:32px; width:100%;" />
+          </label>
+          <button type="button" id="btnPSubStyleReset" class="track-foot-btn" style="height:32px;" title="Restaurar estilo padrão">↺ Padrão</button>
+        </div>
+        <div style="display:flex; justify-content:flex-end; margin-top:10px; padding-top:8px; border-top:1px solid var(--border);">
+          <button type="button" id="btnPSubStyleSave" class="btn btn-accent btn-sm">Salvar estilo no perfil</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1119,7 +1181,7 @@
   <div id="playerHarvesterSlot" class="player-harvester-slot" aria-hidden="true"></div>
 
   <script src="./vendor/hls.min.js"></script>
-  <script src="./cloudAdapter.js?v=1.1.7"></script>
-  <script src="./app.js?v=1.1.7"></script>
+  <script src="./cloudAdapter.js?v=1.1.14"></script>
+  <script src="./app.js?v=1.1.14"></script>
 </body>
 </html>

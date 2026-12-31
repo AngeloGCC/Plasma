@@ -3,7 +3,7 @@
 (() => {
   const isElectron = Boolean(window.plasmaBridge?.isElectron);
   const isPlasmaAndroidApp = Boolean(window.PlasmaAndroidApp) || /PlasmaAndroidApp\//i.test(navigator.userAgent || '');
-  const LATEST_ANDROID_VERSION = '2.8.0';
+  const LATEST_ANDROID_VERSION = '2.8.1';
   const androidStreamListeners = new Set();
   window.__onPlasmaAndroidStreamCaptured = (payload) => {
     androidStreamListeners.forEach((fn) => {
@@ -96,6 +96,22 @@
       direct: true,
       kuhiType: 'dub',
       animeUrl: (anilistId, ep = 1) => `kuhi://${anilistId}/${ep}/dub`,
+    },
+    {
+      id: 'reanime_sub',
+      label: 'ReAnime (Original SUB)',
+      origin: 'https://flixcloud.cc/',
+      animeOnly: true,
+      reanimeType: 'sub',
+      animeUrl: (anilistId, ep = 1) => `reanime://${anilistId}/${ep}/sub`,
+    },
+    {
+      id: 'reanime_dub',
+      label: 'ReAnime (DUB)',
+      origin: 'https://flixcloud.cc/',
+      animeOnly: true,
+      reanimeType: 'dub',
+      animeUrl: (anilistId, ep = 1) => `reanime://${anilistId}/${ep}/dub`,
     },
     {
       id: 'vidsrc',
@@ -351,6 +367,7 @@
         textOpacity: 1,
         bgColor: '#000000',
         bgOpacity: 0.72,
+        bottomPct: 4,
       },
     },
     renderedItems: [],
@@ -686,11 +703,19 @@
     const stallTimer = setInterval(() => {
       try {
         if (!state.player.open || state.player.kind !== 'native' || state.player.nativeVideoEl !== video) { clearInterval(stallTimer); return; }
-        if (video.paused || video.readyState < 2 || !video.duration) { stallLast = video.currentTime; stallCount = 0; return; }
+        if (video.paused || video.seeking || video.ended || video.readyState < 2 || !video.duration || !document.hasFocus()) {
+          stallLast = video.currentTime;
+          stallCount = 0;
+          return;
+        }
         if (Math.abs(video.currentTime - stallLast) < 0.05) {
           stallCount += 1;
-          if (stallCount === 2) toast(`${label.charAt(0).toUpperCase() + label.slice(1)} travado — tentando outro servidor…`, 'error');
-          if (stallCount >= 3) { clearInterval(stallTimer); onFatal('vídeo travado'); }
+          // Tenta recuperar o buffer no mesmo servidor antes de trocar (evita perder vídeos que já começaram a tocar!)
+          if (stallCount === 2 && video._hls) {
+            try { video._hls.startLoad(); } catch {}
+          }
+          if (stallCount === 4) toast(`${label.charAt(0).toUpperCase() + label.slice(1)} travado — tentando outro servidor…`, 'error');
+          if (stallCount >= 5) { clearInterval(stallTimer); onFatal('vídeo travado'); }
         } else {
           stallCount = 0;
         }
@@ -1551,9 +1576,9 @@
       const isAnime = Number(it.anilistId) > 0 || Boolean(it.isAnime) || it.source === 'anilist';
       const code = getTitleAudioPref(it);
       let hosts = null;
-      if (code === 'ja') hosts = ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'];
-      else if (code === 'en') hosts = ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'];
-      else if (isAnime && (!code || code === 'auto')) hosts = ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub']; // áudio ORIGINAL
+      if (code === 'ja') hosts = ['kuhi_sub', 'reanime_sub', 'vidnest_ani_sub', 'megaplay_sub'];
+      else if (code === 'en') hosts = ['kuhi_dub', 'reanime_dub', 'vidnest_ani_dub', 'megaplay_dub'];
+      else if (isAnime && (!code || code === 'auto')) hosts = ['kuhi_sub', 'reanime_sub', 'vidnest_ani_sub', 'megaplay_sub']; // áudio ORIGINAL
       else return; // pt-BR etc.: a caça existente cobre
       const avail = getServersForItem(it).map((s) => s.id || s);
       const target = hosts.find((id) => avail.includes(id));
@@ -2179,6 +2204,41 @@
       }
     };
 
+    let durationChecked = false;
+    const checkExpectedRuntimeMismatch = () => {
+      if (durationChecked || isAudioRestore) return false;
+      const it = state.player.item;
+      if (!it?.tmdbId || state.player.serverId === 'archive') return false;
+      if (!Number.isFinite(video.duration) || video.duration <= 0) return false;
+      const dKey = `${it.type === 'tv' ? 'tv' : 'movie'}:${it.tmdbId}`;
+      const expectedMin = Number(it.runtime || mediaDetailsCache.get(dKey)?.data?.runtime || 0);
+      // Bloqueia imediatamente anúncios/vinhetas curtas (< 2 min) em qualquer filme ou série
+      if (video.duration < 120 && (!expectedMin || expectedMin >= 5)) {
+        durationChecked = true;
+        const gotSec = Math.round(video.duration);
+        console.warn(`[Plasma Harvest] Clipe curto / propaganda detectada em ${state.player.serverId}: ${gotSec}s (${rawStreamUrl.slice(0, 120)})`);
+        harvestCacheClear(harvestCacheKey());
+        toast(`Propaganda / clipe curto detectado (${gotSec}s) — descartando e tentando próximo servidor…`, 'warn');
+        tryNextHarvestServer('propaganda / clipe curto detectado');
+        return true;
+      }
+      if (expectedMin < 15) return false;
+      durationChecked = true;
+      const expectedSec = expectedMin * 60;
+      const ratio = video.duration / expectedSec;
+      const tooLong = ratio > 2.1 && video.duration > expectedSec + 1200;
+      const tooShort = ratio < 0.45 && video.duration < expectedSec - 600;
+      if (!tooLong && !tooShort) return false;
+      const gotMin = Math.round(video.duration / 60);
+      console.warn(`[Plasma Harvest] Duração incompatível em ${state.player.serverId}: ${gotMin}min vs ~${expectedMin}min esperado (possível título errado).`);
+      harvestCacheClear(harvestCacheKey());
+      toast(`Duração incompatível (${gotMin} min vs ~${expectedMin} min) — possível título errado neste servidor, tentando próximo…`, 'warn');
+      tryNextHarvestServer('duração incompatível (possível título errado)');
+      return true;
+    };
+    video.addEventListener('loadedmetadata', () => { checkExpectedRuntimeMismatch(); });
+    video.addEventListener('durationchange', () => { checkExpectedRuntimeMismatch(); });
+
     if (isHlsSource && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
         enableWorker: false,
@@ -2254,8 +2314,8 @@
               state.player.activeAudioLabel = `Original (sem ${wantedShort} neste stream)`;
             } else {
               const srv = state.player.serverId;
-              const isSub = ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'].includes(srv);
-              const isDub = ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'].includes(srv);
+              const isSub = ['kuhi_sub', 'reanime_sub', 'vidnest_ani_sub', 'megaplay_sub'].includes(srv);
+              const isDub = ['kuhi_dub', 'reanime_dub', 'vidnest_ani_dub', 'megaplay_dub'].includes(srv);
               if (isSub && wanted === 'ja') {
                 state.player.activeAudioLabel = 'Japonês (Original SUB)';
               } else if (isDub && wanted === 'en') {
@@ -2310,15 +2370,41 @@
           checkAudioSearchFor(hls, 'SUBTITLE_TRACKS_UPDATED');
         }
       });
+      let hlsNetRetries = 0;
+      let hlsMediaRetries = 0;
+      let hasStartedPlaying = false;
+      video.addEventListener('playing', () => {
+        hasStartedPlaying = true;
+        hlsNetRetries = 0;
+        hlsMediaRetries = 0;
+      });
       hls.on(window.Hls.Events.ERROR, (_ev, data) => {
-        if (data?.fatal) {
-          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-            handleFatalError(data.details || 'network');
-          } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-            try { hls.recoverMediaError(); } catch { handleFatalError(data.details || 'media'); }
-          } else {
-            handleFatalError(data.details || 'fatal');
+        if (state.player.hlsInstance !== hls) return;
+        if (!data?.fatal) return;
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+          if (hlsNetRetries < 3) {
+            hlsNetRetries += 1;
+            console.warn(`[Plasma HLS] NETWORK_ERROR (${data.details}) — tentativa de reconexão ${hlsNetRetries}/3 no mesmo servidor`);
+            if (hasStartedPlaying && hlsNetRetries === 1) {
+              toast('Oscilação na rede — reconectando ao mesmo servidor…', 'info');
+            }
+            setTimeout(() => {
+              if (state.player.hlsInstance === hls && state.player.open) {
+                try { hls.startLoad(); } catch {}
+              }
+            }, 600 * hlsNetRetries);
+            return;
           }
+          handleFatalError(data.details || 'network');
+        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+          if (hlsMediaRetries < 2) {
+            hlsMediaRetries += 1;
+            console.warn(`[Plasma HLS] MEDIA_ERROR (${data.details}) — recoverMediaError ${hlsMediaRetries}/2`);
+            try { hls.recoverMediaError(); return; } catch {}
+          }
+          handleFatalError(data.details || 'media');
+        } else {
+          handleFatalError(data.details || 'fatal');
         }
       });
     } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -2410,7 +2496,16 @@
       } catch (e1) {
         if (e1?.brokenFlix) {
           overlayShow('Reanime retornou stream encriptado — tentando Anikoto (Kuhi)…');
-          ({ d: data, st: stream } = await grab(t, 35000, 'anikoto'));
+          try {
+            ({ d: data, st: stream } = await grab(t, 35000, 'anikoto'));
+          } catch (e2) {
+            overlayHide();
+            const raId = t === 'dub' ? 'reanime_dub' : 'reanime_sub';
+            const raSrv = EMBED_SERVERS.find((x) => x.id === raId) || { id: raId, reanimeType: t };
+            const opened = await playReanimeEmbed(raSrv);
+            if (opened) return true;
+            throw e2;
+          }
         } else {
           if (e1?.noStreams) throw e1;
           overlayShow(`Provedores de anime demoraram — tentando de novo (Kuhi)…`);
@@ -2456,6 +2551,38 @@
       // Não troca silenciosamente de SUB (japonês) -> DUB (inglês) antes de tentar os outros servidores japoneses dedicados!
       const next = tryNextHarvestServer(`Kuhi (${t}) sem stream`);
       if (next) return true;
+      return false;
+    }
+  }
+
+  async function playReanimeEmbed(srvDef) {
+    const anilistId = Number(state.player.item?.anilistId);
+    if (!anilistId) {
+      toast('ReAnime requer título reconhecido como anime (AniList ID).');
+      return false;
+    }
+    const ep = Math.max(1, Number(state.player.episode || 1));
+    const type = srvDef?.reanimeType === 'dub' ? 'dub' : 'sub';
+    try {
+      stopHarvestSession({ clearSlot: true });
+      clearPlayerTimers();
+      destroyHlsInstance();
+      const r = await fetch(`${getApiBase()}/api/reanime/embed?anilistId=${anilistId}&ep=${ep}&type=${type}`, {
+        signal: AbortSignal.timeout(15000),
+      });
+      const d = await r.json().catch(() => null);
+      if (!r.ok || !d?.url) {
+        toast(d?.error || `ReAnime (${type.toUpperCase()}) indisponível para este episódio.`);
+        return false;
+      }
+      state.player.serverId = srvDef?.id || (type === 'dub' ? 'reanime_dub' : 'reanime_sub');
+      paintPlayerServers(cachedExtraRepos);
+      navigatePlayerToEmbed(d.url);
+      saveWatchHistory();
+      toast(`Reproduzindo via ReAnime (${d.server || type.toUpperCase()})`, 'success');
+      return true;
+    } catch (e) {
+      toast(`ReAnime falhou: ${e.message || e}`);
       return false;
     }
   }
@@ -2527,7 +2654,7 @@
       state.player.harvestTried = new Set();
     }
 
-    const eligibleServers = getServersForItem(state.player.item).filter((s) => !s.direct);
+    const eligibleServers = getServersForItem(state.player.item).filter((s) => !s.direct && !s.reanimeType);
     const totalServers = Math.max(1, eligibleServers.length);
     const maxSec = Math.round(HARVEST_TIMEOUT_MS / 1000);
     const srvLabel = EMBED_SERVERS.find((s) => s.id === state.player.serverId)?.label || state.player.serverId;
@@ -2630,12 +2757,15 @@
       }
       let ordered = orderedHarvestServers()
         .filter((id) => !state.player.harvestTried.has(id))
-        .filter((id) => !(EMBED_SERVERS.find((s3) => s3.id === id) || {}).direct); // kuhi é fonte direta, não webview
+        .filter((id) => {
+          const d = EMBED_SERVERS.find((s3) => s3.id === id) || {};
+          return !d.direct && !d.reanimeType;
+        }); // kuhi/reanime não usam harvester de webview
 
       // Garante que o servidor selecionado atual (ex.: escolhido pelo usuário ou próximo da fila) seja testado PRIMEIRO e nunca pulado!
       const curSrvId = state.player.serverId;
       const curSrvDef = EMBED_SERVERS.find((s3) => s3.id === curSrvId);
-      if (curSrvDef && !curSrvDef.direct && !state.player.harvestTried.has(curSrvId)) {
+      if (curSrvDef && !curSrvDef.direct && !curSrvDef.reanimeType && !state.player.harvestTried.has(curSrvId)) {
         ordered = [curSrvId, ...ordered.filter((id) => id !== curSrvId)];
       }
 
@@ -2725,7 +2855,10 @@
       androidStreamListeners.add(onCaptured);
       state.player.harvestUnsub = () => androidStreamListeners.delete(onCaptured);
       try {
-        window.PlasmaAndroidApp.startHarvest(cleanUrl);
+        const harvestTarget = thisSrv && !thisSrv.direct && !thisSrv.reanimeType
+          ? buildEmbedUrl(thisSrv.id, state.player.item, state.player.season, state.player.episode)
+          : cleanUrl;
+        window.PlasmaAndroidApp.startHarvest(harvestTarget);
       } catch {
         stopHarvestSession({ clearSlot: true });
         return navigatePlayerToEmbed(cleanUrl);
@@ -2755,10 +2888,11 @@
     }, HARVEST_TIMEOUT_MS);
   }
 
-  // ---------- Fallback inteligente p/ filmes antigos / clássicos: Internet Archive + Torrents ----------
+  // ---------- Fallback inteligente p/ filmes e séries raras / clássicos: Internet Archive + Torrents ----------
   function ensureArchiveMatchForCurrentItem(item = state.player.item) {
-    if (!item || item.type !== 'movie') return Promise.resolve({ best: null, candidates: [] });
-    const key = `${item.tmdbId || item.title}:${item.type}:${String(item.year || '').slice(0, 4)}`;
+    if (!item || !item.title) return Promise.resolve({ best: null, candidates: [] });
+    const itemType = item.type === 'tv' ? 'tv' : 'movie';
+    const key = `${item.tmdbId || item.title}:${itemType}:${String(item.year || '').slice(0, 4)}`;
     if (state.player.archiveMatchKey === key && state.player.archiveMatchPromise) {
       return state.player.archiveMatchPromise;
     }
@@ -2770,21 +2904,30 @@
         let origTitle = String(item.originalTitle || '').trim();
         let runtime = Number(item.runtime || 0);
         let year = String(item.year || '').slice(0, 4);
-        // Itens vindos do Histórico/Watchlist podem não ter originalTitle: consulta cache ou /api/online/details
-        if ((!origTitle || !year) && item.tmdbId) {
-          const dKey = `${item.type || 'movie'}:${item.tmdbId}`;
+        let altTitles = Array.isArray(item.altTitles) ? item.altTitles.slice() : [];
+        // Itens vindos do Histórico/Watchlist podem não ter originalTitle/altTitles: consulta cache ou /api/online/details
+        if ((!origTitle || !year || !altTitles.length) && item.tmdbId) {
+          const dKey = `${itemType}:${item.tmdbId}`;
           const cached = mediaDetailsCache.get(dKey)?.data;
           if (cached) {
             if (!origTitle && cached.originalTitle) origTitle = cached.originalTitle;
             if (!runtime && cached.runtime) runtime = Number(cached.runtime || 0);
             if (!year && cached.year) year = String(cached.year).slice(0, 4);
+            if (!altTitles.length && Array.isArray(cached.altTitles)) altTitles = cached.altTitles.slice();
+            if (!altTitles.length && cached.englishTitle) altTitles = [cached.englishTitle];
           } else {
             try {
-              const full = await api(`/api/online/details?type=movie&tmdbId=${item.tmdbId}`);
+              const full = await api(`/api/online/details?type=${itemType}&tmdbId=${item.tmdbId}`);
               if (full) {
                 if (!origTitle && full.originalTitle) origTitle = full.originalTitle;
                 if (!runtime && full.runtime) runtime = Number(full.runtime || 0);
                 if (!year && full.year) year = String(full.year).slice(0, 4);
+                if (!altTitles.length) {
+                  altTitles = [
+                    ...(full.englishTitle ? [full.englishTitle] : []),
+                    ...(Array.isArray(full.altTitles) ? full.altTitles : []),
+                  ];
+                }
                 item.originalTitle = origTitle || item.originalTitle || '';
                 item.runtime = runtime || item.runtime || 0;
               }
@@ -2794,6 +2937,8 @@
         const qs = new URLSearchParams({
           title: String(item.title || '').trim(),
           originalTitle: origTitle,
+          altTitles: [...new Set(altTitles.map((x) => String(x || '').trim()).filter(Boolean))].slice(0, 6).join('||'),
+          type: itemType,
           year,
           runtime: runtime ? String(runtime) : '',
         });
@@ -2835,20 +2980,22 @@
 
     const videos = archiveMatch.videos;
     const subs = archiveMatch.subtitles || [];
-    playNativeVideoUrl(videos[0].url, subs);
+    let activeIdx = state.player.item?.type === 'tv' && videos.length > 1
+      ? Math.min(videos.length - 1, Math.max(0, (state.player.episode || 1) - 1))
+      : 0;
+    playNativeVideoUrl(videos[activeIdx].url, subs);
 
     if (videos.length > 1) {
       const drawer = $('playerEpisodesDrawer');
       const list = $('playerEpisodesList');
-      $('epDrawerHeading').textContent = `Partes / Capítulos · Internet Archive (${videos.length})`;
+      $('epDrawerHeading').textContent = `Partes / Episódios · Internet Archive (${videos.length})`;
       drawer.classList.remove('hidden');
-      let activeIdx = 0;
       const renderParts = () => {
         list.innerHTML = videos
           .map(
             (v, i) => `
             <button type="button" class="ep-card ${i === activeIdx ? 'active' : ''}" data-ar-part="${i}">
-              <span class="ep-card-num">P${String(i + 1).padStart(2, '0')}</span>
+              <span class="ep-card-num">${state.player.item?.type === 'tv' ? `E${String(i + 1).padStart(2, '0')}` : `P${String(i + 1).padStart(2, '0')}`}</span>
               <span class="ep-card-name" title="${esc(v.name)}">${esc(v.name)}</span>
             </button>`
           )
@@ -2869,7 +3016,7 @@
     saveWatchHistory();
     toast(
       auto
-        ? `Encontrado no Internet Archive: ${archiveMatch.title}${videos.length > 1 ? ` (${videos.length} partes)` : ''} — reproduzindo direto!`
+        ? `Encontrado no Internet Archive: ${archiveMatch.title}${videos.length > 1 ? ` (${videos.length} arquivos)` : ''} — reproduzindo direto!`
         : `Reproduzindo via Internet Archive: ${archiveMatch.title}`,
       'success'
     );
@@ -2881,14 +3028,14 @@
     const item = state.player.item;
     const viewport = $('playerViewport');
 
-    if (item.type === 'movie' && !state.player.archiveFallbackTried) {
+    if (!state.player.archiveFallbackTried) {
       state.player.archiveFallbackTried = true;
       if (viewport) {
         viewport.innerHTML = `
           <div class="harvest-overlay">
             <div class="harvest-spinner" aria-hidden="true"></div>
             <strong>Buscando no Internet Archive…</strong>
-            <p class="muted small" style="margin:0;">Os servidores principais não tinham este título. Verificando acervos de clássicos…</p>
+            <p class="muted small" style="margin:0;">Os servidores principais não tinham este título. Verificando acervos de clássicos e raridades…</p>
           </div>`;
       }
       const res = await ensureArchiveMatchForCurrentItem(item);
@@ -2962,7 +3109,8 @@
           episode: String(state.player.episode || 1),
           lang: 'all',
         });
-        api(`/api/stremio/streams?${q.toString()}`)
+        fetch(`${getApiBase()}/api/stremio/streams?${q.toString()}`)
+          .then((r) => (r.ok ? r.json() : null))
           .then((d) => {
             const rows = d?.streams || [];
             if (!btnTor.isConnected) return;
@@ -3226,6 +3374,13 @@
   }
 
   async function navigatePlayerTo(url, opts = {}) {
+    const raw = String(url || '');
+    if (raw.startsWith('reanime://')) {
+      const m = raw.match(/^reanime:\/\/(\d+)\/(\d+)\/(sub|dub)/i);
+      const t = (m?.[3] || 'sub').toLowerCase();
+      const srvDef = EMBED_SERVERS.find((s) => s.id === (t === 'dub' ? 'reanime_dub' : 'reanime_sub')) || { id: `reanime_${t}`, reanimeType: t };
+      return playReanimeEmbed(srvDef);
+    }
     if (state.player.harvestMode && hasNativeHarvester() && state.player.item?.tmdbId) {
       return startHarvestPlayback(url, opts);
     }
@@ -3886,7 +4041,10 @@
     tr.src = blobUrl;
     tr.default = true;
     const show = () => {
-      try { if (tr.track) tr.track.mode = 'showing'; } catch {}
+      try {
+        if (tr.track) tr.track.mode = 'showing';
+        applySubLinePosition(video, state.prefs?.subStyle?.bottomPct ?? 4);
+      } catch {}
     };
     tr.addEventListener('load', show, { once: true });
     video.appendChild(tr);
@@ -4039,7 +4197,7 @@
     // pelos servidores dedicados de anime disponíveis (SUB=japonês, DUB=inglês)
     const verified = new Set();
     const availIds = getServersForItem(state.player.item).map((s) => s.id || s);
-    const DEDICATED = { ja: ['kuhi_sub', 'vidnest_ani_sub', 'megaplay_sub'], en: ['kuhi_dub', 'vidnest_ani_dub', 'megaplay_dub'] };
+    const DEDICATED = { ja: ['kuhi_sub', 'reanime_sub', 'vidnest_ani_sub', 'megaplay_sub'], en: ['kuhi_dub', 'reanime_dub', 'vidnest_ani_dub', 'megaplay_dub'] };
     for (const [code, ids] of Object.entries(DEDICATED)) {
       if (ids.some((id) => availIds.includes(id))) verified.add(code);
     }
@@ -4259,7 +4417,9 @@
     list.innerHTML = '<span class="muted">Consultando add-ons…</span>';
     try {
       const q = new URLSearchParams({ type: item.type || 'movie', tmdbId: item.tmdbId, season: state.player.season || 1, episode: state.player.episode || 1, lang });
-      const d = await api(`/api/stremio/streams?${q}`);
+      const sr = await fetch(`${getApiBase()}/api/stremio/streams?${q}`);
+      const d = await sr.json().catch(() => null);
+      if (!sr.ok || !d) throw new Error(d?.error || `HTTP ${sr.status}`);
       const rows = d.streams || [];
       if (!rows.length) { list.innerHTML = '<span class="muted">Nenhuma fonte retornada pelos add-ons.</span>'; return; }
       const esc = (t) => String(t || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -4629,6 +4789,30 @@
   // Estilo de legenda aplicado aos <track> nativos (video::cue) — v94; a definição se
   // perdeu num patch e o selectProfile morria com ReferenceError ANTES do renderCurrentView
   // (Home vazia no boot até trocar de aba e voltar).
+  function applySubLinePosition(video, bottomPct = 4) {
+    if (!video || !video.textTracks) return;
+    const bp = Math.max(0, Math.min(85, Number(bottomPct ?? 4)));
+    const lineVal = Math.max(5, Math.min(96, 94 - bp));
+    for (let i = 0; i < video.textTracks.length; i++) {
+      const track = video.textTracks[i];
+      if (!track || track.mode !== 'showing' || !track.cues || !track.cues.length) continue;
+      let changed = false;
+      for (const cue of Array.from(track.cues)) {
+        try {
+          if (cue.snapToLines !== false || cue.line !== lineVal) {
+            cue.snapToLines = false;
+            cue.line = lineVal;
+            changed = true;
+          }
+        } catch {}
+      }
+      if (changed) {
+        track.mode = 'hidden';
+        track.mode = 'showing';
+      }
+    }
+  }
+
   function applySubStyleCSS() {
     try {
       const s = state.prefs.subStyle || {};
@@ -4638,21 +4822,61 @@
         el.id = 'plasmaSubStyleCue';
         document.head.appendChild(el);
       }
-      el.textContent = `video::cue { font-size: ${Number(s.fontSize || 1.05).toFixed(2)}em; font-family: ${s.fontFamily || 'Inter, -apple-system, sans-serif'}; color: ${hexToRgbaCss(s.color || '#ffffff', s.textOpacity ?? 1)}; background-color: ${hexToRgbaCss(s.bgColor || '#000000', s.bgOpacity ?? 0.72)}; }`;
+      el.textContent = `video::cue { font-size: ${Number(s.fontSize || 1.05).toFixed(2)}em; font-family: ${s.fontFamily || 'Inter, -apple-system, sans-serif'}; color: ${hexToRgbaCss(s.color || '#ffffff', s.textOpacity ?? 1)}; background-color: ${hexToRgbaCss(s.bgColor || '#000000', s.bgOpacity ?? 0.72)}; text-shadow: 0 2px 6px rgba(0,0,0,0.9); }`;
+      if (state.player.kind === 'native' && state.player.nativeVideoEl) {
+        applySubLinePosition(state.player.nativeVideoEl, s.bottomPct ?? 4);
+      }
     } catch {}
   }
 
+  function syncAllSubStyleInputs() {
+    const s = state.prefs.subStyle || {};
+    const vals = {
+      fontSize: Number(s.fontSize || 1.05),
+      fontFamily: s.fontFamily || 'Inter, -apple-system, sans-serif',
+      color: s.color || '#ffffff',
+      textOpacity: Number(s.textOpacity ?? 1),
+      bgColor: s.bgColor || '#000000',
+      bgOpacity: Number(s.bgOpacity ?? 0.72),
+      bottomPct: Math.max(0, Math.min(85, Number(s.bottomPct ?? 4))),
+    };
+    const pairs = [
+      ['subSizeRange', vals.fontSize], ['pSubSizeRange', vals.fontSize],
+      ['subFontSelect', vals.fontFamily], ['pSubFontSelect', vals.fontFamily],
+      ['subColorInput', vals.color], ['pSubColorInput', vals.color],
+      ['subTextOpRange', vals.textOpacity], ['pSubTextOpRange', vals.textOpacity],
+      ['subBgColorInput', vals.bgColor], ['pSubBgColorInput', vals.bgColor],
+      ['subBgOpRange', vals.bgOpacity], ['pSubBgOpRange', vals.bgOpacity],
+      ['subBottomRange', vals.bottomPct], ['pSubBottomRange', vals.bottomPct],
+    ];
+    for (const [id, v] of pairs) {
+      const el = $(id);
+      if (el) el.value = v;
+    }
+    updateSubPreviewUI();
+  }
+
   function updateSubPreviewUI() {
-    const s = state.prefs.subStyle;
-    const txt = $('subPreviewText');
-    if (!txt) return;
-    $('subSizeVal').textContent = `${Number(s.fontSize || 1.05).toFixed(2)}x`;
-    $('subTextOpVal').textContent = `${Math.round(Number(s.textOpacity ?? 1) * 100)}%`;
-    $('subBgOpVal').textContent = `${Math.round(Number(s.bgOpacity ?? 0.72) * 100)}%`;
-    txt.style.fontSize = `${Number(s.fontSize || 1.05)}em`;
-    txt.style.fontFamily = s.fontFamily || 'Inter, -apple-system, sans-serif';
-    txt.style.color = hexToRgbaCss(s.color || '#ffffff', s.textOpacity ?? 1);
-    txt.style.backgroundColor = hexToRgbaCss(s.bgColor || '#000000', s.bgOpacity ?? 0.72);
+    const s = state.prefs.subStyle || {};
+    const bp = Math.max(0, Math.min(85, Number(s.bottomPct ?? 4)));
+    const setText = (id, t) => { const el = $(id); if (el) el.textContent = t; };
+    setText('subSizeVal', `${Number(s.fontSize || 1.05).toFixed(2)}x`);
+    setText('subTextOpVal', `${Math.round(Number(s.textOpacity ?? 1) * 100)}%`);
+    setText('subBgOpVal', `${Math.round(Number(s.bgOpacity ?? 0.72) * 100)}%`);
+    setText('subBottomVal', `${bp}%`);
+    setText('pSubSizeVal', `${Number(s.fontSize || 1.05).toFixed(2)}x`);
+    setText('pSubTextOpVal', `${Math.round(Number(s.textOpacity ?? 1) * 100)}%`);
+    setText('pSubBgOpVal', `${Math.round(Number(s.bgOpacity ?? 0.72) * 100)}%`);
+    setText('pSubBottomVal', `${bp}%`);
+    for (const id of ['subPreviewText', 'pSubPreviewText']) {
+      const txt = $(id);
+      if (!txt) continue;
+      txt.style.fontSize = `${Number(s.fontSize || 1.05)}em`;
+      txt.style.fontFamily = s.fontFamily || 'Inter, -apple-system, sans-serif';
+      txt.style.color = hexToRgbaCss(s.color || '#ffffff', s.textOpacity ?? 1);
+      txt.style.backgroundColor = hexToRgbaCss(s.bgColor || '#000000', s.bgOpacity ?? 0.72);
+      if (id === 'pSubPreviewText') txt.style.marginBottom = `${Math.round(bp * 0.45)}px`;
+    }
   }
 
   async function openInfoPreviewModal(item) {
@@ -5203,7 +5427,7 @@
         paintPlayerServers(cachedExtraRepos);
         toast(`Buscando "${q}" no Internet Archive...`);
         try {
-          if (it?.tmdbId && it?.type === 'movie') {
+          if (it?.tmdbId) {
             const matched = await ensureArchiveMatchForCurrentItem(it);
             const pick = matched?.best || (matched?.candidates || [])[0];
             if (pick?.videos?.length) {
@@ -5352,41 +5576,86 @@
       tmdbToAniListCache.delete(cacheKey);
     }
     let hadNetworkError = false;
-    const candidates = [item.originalTitle, item.title].map((s) => String(s || '').trim()).filter(Boolean);
-    const wantedYear = Number(String(item.year || '').slice(0, 4)) || 0;
-    for (const q of candidates) {
-      try {
-        const res = await fetch('https://graphql.anilist.co', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            query: `query ($search: String) {
-              Page(page: 1, perPage: 5) {
-                media(search: $search, type: ANIME, isAdult: false) {
-                  id format seasonYear startDate { year } title { romaji english native }
+    const seenQ = new Set();
+    const tryQueries = async (listOfQueries) => {
+      const wantedYear = Number(String(item.year || '').slice(0, 4)) || 0;
+      const wantedMovie = item.type === 'movie';
+      for (const rawQ of listOfQueries) {
+        const q = String(rawQ || '').trim();
+        if (!q) continue;
+        const normQ = q.toLowerCase();
+        if (seenQ.has(normQ)) continue;
+        seenQ.add(normQ);
+        try {
+          const res = await fetch('https://graphql.anilist.co', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              query: `query ($search: String) {
+                Page(page: 1, perPage: 6) {
+                  media(search: $search, type: ANIME, isAdult: false) {
+                    id format seasonYear startDate { year } title { romaji english native }
+                  }
                 }
-              }
-            }`,
-            variables: { search: q },
-          }),
-        });
-        if (!res.ok) { hadNetworkError = true; continue; }
-        const json = await res.json();
-        const list = json?.data?.Page?.media || [];
-        if (!list.length) continue;
-        const wantedMovie = item.type === 'movie';
-        const match =
-          list.find((m) => (m.format === 'MOVIE') === wantedMovie && wantedYear && (m.seasonYear === wantedYear || m.startDate?.year === wantedYear)) ||
-          list.find((m) => (m.format === 'MOVIE') === wantedMovie) ||
-          list[0];
-        if (match?.id) {
-          item.anilistId = Number(match.id);
-          tmdbToAniListCache.set(cacheKey, { id: item.anilistId, ts: Date.now() });
-          console.log(`[Plasma AniList] Resolvido "${item.title}" -> anilistId=${item.anilistId}`);
-          return item;
+              }`,
+              variables: { search: q },
+            }),
+          });
+          if (!res.ok) { hadNetworkError = true; continue; }
+          const json = await res.json();
+          const list = json?.data?.Page?.media || [];
+          if (!list.length) continue;
+          const yrOf = (m) => Number(m.seasonYear || m.startDate?.year || 0);
+          const match =
+            list.find((m) => (m.format === 'MOVIE') === wantedMovie && wantedYear && Math.abs(yrOf(m) - wantedYear) <= 1) ||
+            list.find((m) => (m.format === 'MOVIE') === wantedMovie && !wantedYear) ||
+            (!wantedYear ? list[0] : list.find((m) => wantedYear && Math.abs(yrOf(m) - wantedYear) <= 2)) ||
+            null;
+          if (match?.id) {
+            item.anilistId = Number(match.id);
+            item.isAnime = true;
+            tmdbToAniListCache.set(cacheKey, { id: item.anilistId, ts: Date.now() });
+            console.log(`[Plasma AniList] Resolvido "${item.title}" via "${q}" -> anilistId=${item.anilistId}`);
+            return true;
+          }
+        } catch { hadNetworkError = true; }
+      }
+      return false;
+    };
+
+    // 1) Tenta primeiro os títulos já disponíveis no card (originalTitle / englishTitle / altTitles / title)
+    const initialCandidates = [
+      item.originalTitle,
+      item.englishTitle,
+      ...(Array.isArray(item.altTitles) ? item.altTitles : []),
+      item.title,
+    ];
+    if (await tryQueries(initialCandidates)) return item;
+
+    // 2) Fallback: busca título em inglês e títulos alternativos (JP/US/GB) no TMDB — resolve casos com
+    //    título em PT-BR diferente e kanji variante (ex.: TMDB "怪傑ゾロ" vs AniList "快傑ゾロ" -> "Kaiketsu Zorro")!
+    if (item.tmdbId) {
+      try {
+        const dKey = `${item.type || 'tv'}:${item.tmdbId}`;
+        let full = mediaDetailsCache.get(dKey)?.data;
+        if (!full || (!full.englishTitle && !(full.altTitles || []).length)) {
+          full = await api(`/api/online/details?type=${encodeURIComponent(item.type || 'tv')}&tmdbId=${item.tmdbId}`);
+          if (full && full.tmdbId) mediaDetailsCache.set(dKey, { ts: Date.now(), data: full });
         }
-      } catch { hadNetworkError = true; }
+        if (full) {
+          if (full.year && !item.year) item.year = String(full.year);
+          if (full.englishTitle) item.englishTitle = full.englishTitle;
+          if (Array.isArray(full.altTitles) && full.altTitles.length) item.altTitles = full.altTitles;
+          const extra = [
+            full.englishTitle,
+            ...(Array.isArray(full.altTitles) ? full.altTitles : []),
+            full.originalTitle,
+          ];
+          if (await tryQueries(extra)) return item;
+        }
+      } catch {}
     }
+
     if (!hadNetworkError) tmdbToAniListCache.set(cacheKey, { id: 0, ts: Date.now() });
     return item;
   }
@@ -7173,15 +7442,8 @@
       ? `Chave atual salva (${state.info.tmdbKeyHint}).`
       : 'Nenhuma chave salva ainda.';
 
-    const s = state.prefs.subStyle;
-    $('subSizeRange').value = s.fontSize || 1.05;
-    $('subFontSelect').value = s.fontFamily || 'Inter, -apple-system, sans-serif';
-    $('subColorInput').value = s.color || '#ffffff';
-    $('subTextOpRange').value = s.textOpacity ?? 1;
-    $('subBgColorInput').value = s.bgColor || '#000000';
-    $('subBgOpRange').value = s.bgOpacity ?? 0.72;
+    syncAllSubStyleInputs();
     $('prefAutoNextEp').checked = state.prefs.autoNextEp !== false;
-    updateSubPreviewUI();
 
     renderSettingsProfiles();
     renderHiddenTitlesSettings();
@@ -7471,22 +7733,90 @@
       }
     };
 
-    // Preview ao vivo e salvamento da personalização de legendas
-    const syncSubStyleFromInputs = () => {
-      state.prefs.subStyle = {
-        fontSize: Number($('subSizeRange').value || 1.05),
-        fontFamily: $('subFontSelect').value,
-        color: $('subColorInput').value,
-        textOpacity: Number($('subTextOpRange').value ?? 1),
-        bgColor: $('subBgColorInput').value,
-        bgOpacity: Number($('subBgOpRange').value ?? 0.72),
-      };
-      updateSubPreviewUI();
-      applySubStyleCSS();
+    // Preview ao vivo e salvamento da personalização de legendas (Configurações E direto no Player CC!)
+    let subStylePushTimer = null;
+    let subStyleAutoSaveTimer = null;
+    const pushStyleToEmbedIfActive = () => {
+      if (!isElectron || state.player.kind !== 'embed' || !state.player.activeSubVtt) return;
+      const wcId = getActiveWebviewId();
+      if (!wcId) return;
+      window.plasmaBridge.setPlayerSubtitleTrack(wcId, {
+        mode: 'external',
+        label: state.player.activeSubLabel,
+        language: state.player.activeSubLang,
+        vttText: state.player.activeSubVtt,
+        delaySec: state.player.subDelay,
+        cueStyle: state.prefs.subStyle,
+      }).catch(() => {});
     };
-    ['subSizeRange', 'subFontSelect', 'subColorInput', 'subTextOpRange', 'subBgColorInput', 'subBgOpRange'].forEach((id) => {
-      $(id).addEventListener('input', syncSubStyleFromInputs);
-      $(id).addEventListener('change', syncSubStyleFromInputs);
+    const applySubStyleChange = (fromPlayer = false) => {
+      const p = fromPlayer ? 'pSub' : 'sub';
+      const g = (suffix, fb) => ($(`${p}${suffix}`)?.value ?? fb);
+      state.prefs.subStyle = {
+        fontSize: Number(g('SizeRange', 1.05)),
+        fontFamily: g('FontSelect', 'Inter, -apple-system, sans-serif'),
+        color: g('ColorInput', '#ffffff'),
+        textOpacity: Number(g('TextOpRange', 1)),
+        bgColor: g('BgColorInput', '#000000'),
+        bgOpacity: Number(g('BgOpRange', 0.72)),
+        bottomPct: Math.max(0, Math.min(85, Number(g('BottomRange', 4)))),
+      };
+      syncAllSubStyleInputs();
+      applySubStyleCSS();
+      clearTimeout(subStylePushTimer);
+      subStylePushTimer = setTimeout(pushStyleToEmbedIfActive, 160);
+      clearTimeout(subStyleAutoSaveTimer);
+      subStyleAutoSaveTimer = setTimeout(() => {
+        api('/api/profile/prefs', { method: 'POST', body: state.prefs }).catch(() => {});
+      }, 900);
+    };
+    const syncSubStyleFromInputs = () => applySubStyleChange(false);
+    ['subSizeRange', 'subFontSelect', 'subColorInput', 'subTextOpRange', 'subBgColorInput', 'subBgOpRange', 'subBottomRange'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('input', () => applySubStyleChange(false));
+      el.addEventListener('change', () => applySubStyleChange(false));
+    });
+    ['pSubSizeRange', 'pSubFontSelect', 'pSubColorInput', 'pSubTextOpRange', 'pSubBgColorInput', 'pSubBgOpRange', 'pSubBottomRange'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('input', () => applySubStyleChange(true));
+      el.addEventListener('change', () => applySubStyleChange(true));
+    });
+    const setCapTab = (tab) => {
+      const isStyle = tab === 'style';
+      $('btnCapTabTracks')?.classList.toggle('active', !isStyle);
+      $('btnCapTabStyle')?.classList.toggle('active', isStyle);
+      $('capPaneTracks')?.classList.toggle('hidden', isStyle);
+      $('capPaneStyle')?.classList.toggle('hidden', !isStyle);
+      if (isStyle) syncAllSubStyleInputs();
+    };
+    $('btnCapTabTracks')?.addEventListener('click', () => setCapTab('tracks'));
+    $('btnCapTabStyle')?.addEventListener('click', () => setCapTab('style'));
+    $('btnPSubStyleReset')?.addEventListener('click', () => {
+      state.prefs.subStyle = {
+        fontSize: 1.05,
+        fontFamily: 'Inter, -apple-system, sans-serif',
+        color: '#ffffff',
+        textOpacity: 1,
+        bgColor: '#000000',
+        bgOpacity: 0.72,
+        bottomPct: 4,
+      };
+      syncAllSubStyleInputs();
+      applySubStyleCSS();
+      pushStyleToEmbedIfActive();
+      api('/api/profile/prefs', { method: 'POST', body: state.prefs }).catch(() => {});
+      toast('Estilo das legendas restaurado para o padrão.', 'info');
+    });
+    $('btnPSubStyleSave')?.addEventListener('click', async () => {
+      applySubStyleChange(true);
+      try {
+        await api('/api/profile/prefs', { method: 'POST', body: state.prefs });
+        toast('Estilo das legendas salvo neste perfil!', 'success');
+      } catch (err) {
+        toast(err.message);
+      }
     });
     $('btnSaveSubPrefs').onclick = async () => {
       syncSubStyleFromInputs();

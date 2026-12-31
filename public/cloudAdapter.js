@@ -2053,7 +2053,7 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       const type = u.searchParams.get('type') === 'tv' ? 'tv' : 'movie';
       const tmdbId = u.searchParams.get('tmdbId');
       const [d, kids, flagRows] = await Promise.all([
-        fetchTmdb(`${type}/${tmdbId}?append_to_response=credits,recommendations,similar,keywords`),
+        fetchTmdb(`${type}/${tmdbId}?append_to_response=credits,recommendations,similar,keywords,translations,alternative_titles`),
         getActiveKidsPolicy(),
         profileId ? sbRest(`profile_title_flags?profile_id=eq.${profileId}&flag=eq.hidden&select=tmdb_id,media_type`).catch(() => []) : Promise.resolve([]),
       ]);
@@ -2109,8 +2109,21 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       }
       const related = [...relMap.values()].sort((a, b) => b.score - a.score).slice(0, 18).map((e) => ({ ...e.item, relatedReason: e.reasonTag }));
 
+      const trList = Array.isArray(d.translations?.translations) ? d.translations.translations : [];
+      const enTr = trList.find((t) => t.iso_639_1 === 'en' && (t.data?.name || t.data?.title));
+      const englishTitle = String(enTr?.data?.name || enTr?.data?.title || '').trim();
+      const rawAltList = Array.isArray(d.alternative_titles?.results)
+        ? d.alternative_titles.results
+        : (Array.isArray(d.alternative_titles?.titles) ? d.alternative_titles.titles : []);
+      const altTitles = [...new Set(
+        rawAltList
+          .filter((x) => ['JP', 'US', 'GB', 'EN'].includes(String(x.iso_3166_1 || '').toUpperCase()))
+          .map((x) => String(x.title || x.name || '').trim())
+          .filter(Boolean)
+      )].slice(0, 8);
       return {
         tmdbId: Number(d.id), type, title: d.title || d.name || '', originalTitle: d.original_title || d.original_name || '',
+        englishTitle, altTitles,
         tagline: d.tagline || '', overview: d.overview || '', rating: Number(d.vote_average || 0), voteCount: Number(d.vote_count || 0),
         year: String(d.release_date || d.first_air_date || '').slice(0, 4), runtime: Number(d.runtime || d.episode_run_time?.[0] || 0),
         seasonsCount: Number(d.number_of_seasons || 0), episodesCount: Number(d.number_of_episodes || 0),
@@ -2205,6 +2218,8 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
     if (pathname === '/api/archive/match' && method === 'GET') {
       const title = String(u.searchParams.get('title') || '').trim();
       const originalTitle = String(u.searchParams.get('originalTitle') || '').trim();
+      const altTitles = String(u.searchParams.get('altTitles') || '').split('||').map((x) => x.trim()).filter(Boolean).slice(0, 6);
+      const isTv = u.searchParams.get('type') === 'tv';
       const year = String(u.searchParams.get('year') || '').trim();
       const runtime = Number(u.searchParams.get('runtime') || 0);
       const rawTargets = [];
@@ -2214,6 +2229,10 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       };
       pushT(originalTitle);
       pushT(title);
+      for (const at of altTitles.sort((a, b) => b.length - a.length)) {
+        if (rawTargets.length >= 6) break;
+        pushT(at);
+      }
       const targetYear = /^\d{4}/.test(year) ? Number(year.slice(0, 4)) : 0;
       const SEQUEL_SUB_RE = /\b(part|parte|chapter|cap[ií]tulo|vol|volume|episode|epis[oó]dio|book|livro|\d+|ii|iii|iv|v|vi|returns|reloaded|revolutions|resurrection|forever|begins|rises|revenge|awakens|strikes)\b/i;
       for (const b of [...rawTargets]) {
@@ -2232,7 +2251,7 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
         'NOT collection:(adult* OR erotica* OR xxx* OR porn* OR nsfw* OR stag_films)',
         'NOT subject:(porn* OR erotica OR xxx OR nsfw OR hentai)',
       ];
-      const titleClause = `(${rawTargets.slice(0, 4).map((t) => `title:("${t.replace(/"/g, ' ')}")`).join(' OR ')})`;
+      const titleClause = `(${rawTargets.slice(0, 6).map((t) => `title:("${t.replace(/"/g, ' ')}")`).join(' OR ')})`;
       const runQ = async (extra, rows = 16) => {
         try {
           const r = await fetch(`https://archive.org/advancedsearch.php?q=${encodeURIComponent([...baseParts, ...extra].join(' AND '))}&fl[]=identifier&fl[]=title&fl[]=year&fl[]=creator&fl[]=description&fl[]=downloads&sort[]=downloads+desc&rows=${rows}&page=1&output=json`);
@@ -2262,12 +2281,14 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
         const normClean = arNorm(arCleanTitle(docTitle));
         const stripFull = arStripArt(normFull);
         const stripClean = arStripArt(normClean);
+        const pipeSegs = docTitle.includes('|') ? docTitle.split('|').map((s) => arNorm(arCleanTitle(s))).filter(Boolean) : [];
+        const pipeStrip = pipeSegs.map((s) => arStripArt(s));
         let titleScore = 0;
         let exactTitle = false;
         for (const nt of normTargets) {
           const st = arStripArt(nt);
           if (!st) continue;
-          if (normClean === nt || normFull === nt || stripClean === st || stripFull === st) { titleScore = Math.max(titleScore, 65); exactTitle = true; }
+          if (normClean === nt || normFull === nt || stripClean === st || stripFull === st || pipeSegs.includes(nt) || pipeStrip.includes(st)) { titleScore = Math.max(titleScore, 65); exactTitle = true; }
           else if (st.length >= 4 && (` ${normFull} `.includes(` ${st} `) || ` ${normClean} `.includes(` ${st} `))) {
             const extraLen = Math.max(0, normClean.length - st.length);
             titleScore = Math.max(titleScore, extraLen <= 28 ? 48 : extraLen <= 60 ? 34 : 20);
@@ -2307,15 +2328,16 @@ const WYZIE_KEY = 'wyzie-ga9hm9hebfzjnr44opk7skefcmop8k2j'; // chave gratuita (s
       scored.sort((a, b) => b.preScore - a.preScore);
       const minDurSec = targetYear > 0 && targetYear < 1930 ? 300 : 1500;
       const expectedSec = runtime > 0 ? runtime * 60 : 0;
-      const verified = (await Promise.all(scored.slice(0, 5).map(async (cand) => {
+      const verified = (await Promise.all(scored.slice(0, 8).map(async (cand) => {
         try {
           const meta = await (await fetch(`https://archive.org/metadata/${encodeURIComponent(cand.identifier)}`)).json();
           const { videos, subtitles, totalDurationSec } = arExtractFiles(cand.identifier, meta.files);
           if (!videos.length) return null;
           if (totalDurationSec > 0 && totalDurationSec < minDurSec) return null;
+          if (isTv && videos.length === 1 && expectedSec > 0 && expectedSec <= 2400 && totalDurationSec > expectedSec * 2.2) return null;
           const totalBytes = videos.reduce((s, v) => s + (v.size || 0), 0);
           if (totalBytes > 0 && totalBytes < 15 * 1024 * 1024 && totalDurationSec < minDurSec) return null;
-          let bonus = (videos.some((v) => v.ext === '.mp4') ? 8 : 0) + (totalDurationSec >= 2700 ? 14 : 0) + (videos.length === 1 ? 4 : 0);
+          let bonus = (videos.some((v) => v.ext === '.mp4') ? 8 : 0) + (totalDurationSec >= 2700 ? 14 : 0) + (isTv && videos.length >= 2 ? 25 : (!isTv && videos.length === 1 ? 4 : 0));
           if (expectedSec > 0 && totalDurationSec > 0 && totalDurationSec / expectedSec >= 0.65 && totalDurationSec / expectedSec <= 1.4) bonus += 14;
           return { ...cand, source: 'archive', videos, subtitles, totalDurationSec: Math.round(totalDurationSec), score: Math.round(cand.preScore + bonus) };
         } catch { return null; }

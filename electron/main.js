@@ -29,7 +29,7 @@ let playerWindow = null;
 let serverHandle = null;
 
 // Domínios notórios de popunder / redirecionamento / anúncios adultos e pornografia
-const AD_REDIRECT_RE = /(yourbestplace\.top|pulsevideo|\/click\?.*(?:zone|aff|subid|offer|clickid|campaign)|popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclckpprtnty|onclickmega|clickfuse|clickadu|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\.com|tigrinho|casino|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|adf\.ly|ouo\.io|shorte\.st|linkvertise|work\.ink|loot-link|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)/i;
+const AD_REDIRECT_RE = /(yourbestplace\.top|pulsevideo|\/click\?.*(?:zone|aff|subid|offer|clickid|campaign)|popads|popcash|propeller|monetag|adsterra|hilltopads|adskeeper|bidgear|ad-maven|exoclick|exosrv|juicyads|trafficjunky|trafficfactory|plugrush|ero-advertising|adxpansion|crakrevenue|awempire|doubleclick|googlesyndication|googletagservices|onclickalgo|onclickperformance|onclckpprtnty|onclickmega|clickfuse|clickadu|histats|taboola|outbrain|mgid|revcontent|criteo|bet365|1xbet|betano|sportingbet|blaze\.com|tigrinho|casino|topx|1win|mostbet|melbet|pixbet|esportesdasorte|vaidebet|superbet|parimatch|vast(?:tag|url|xml)?|preroll|pre-roll|midroll|adpod|adserver|adsystem|adservice|acscdn|wpadmngr|pushwelcome|notifpush|realsrv|tsyndicate|magsrv|pemsrv|betterbanner|adtng|adf\.ly|ouo\.io|shorte\.st|linkvertise|work\.ink|loot-link|pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|chaturbate|stripchat|bongacams|livejasmin|camsoda|cam4|myfreecams|onlyfans|jerkmate|imlive|brazzers|bangbros|naughtyamerica|adultfriendfinder|rule34|nhentai|hanime|e-hentai|hentai|porn|xxx|nsfw|fapello|camgirl)/i;
 
 const NSFW_FILTER_LIST_URL = 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/nsfw.txt';
 
@@ -53,16 +53,28 @@ function recordCapturedStream(details, sourceEvent = 'onResponseStarted') {
 
     const respHeaders = details?.responseHeaders || {};
     let contentType = '';
+    let contentLength = 0;
+    let contentRangeTotal = 0;
     for (const [k, v] of Object.entries(respHeaders)) {
-      if (k.toLowerCase() === 'content-type') {
-        contentType = Array.isArray(v) ? String(v[0] || '') : String(v || '');
-        break;
+      const kl = k.toLowerCase();
+      const val = Array.isArray(v) ? String(v[0] || '') : String(v || '');
+      if (kl === 'content-type') contentType = val;
+      else if (kl === 'content-length') contentLength = Number(val) || 0;
+      else if (kl === 'content-range') {
+        const m = val.match(/\/(\d+)\s*$/);
+        if (m) contentRangeTotal = Number(m[1]) || 0;
       }
     }
 
     const isM3u8 = /\.m3u8(\?|$|#)/i.test(rawUrl) || rawUrl.toLowerCase().includes('.m3u8') || /mpegurl/i.test(contentType);
     const isVideoFile = rType === 'media' && (/\.(mp4|webm|m4v)(\?|$|#)/i.test(rawUrl) || /^video\/(mp4|webm|x-matroska)/i.test(contentType));
     if (!isM3u8 && !isVideoFile) return;
+
+    // Ignora arquivos MP4/WebM minúsculos (<10 MB no total) — geralmente anúncios pre-roll / vinhetas
+    if (isVideoFile && !isM3u8) {
+      const totalBytes = contentRangeTotal || (Number(details?.statusCode) === 200 ? contentLength : 0);
+      if (totalBytes > 0 && totalBytes < 10 * 1024 * 1024) return;
+    }
 
     const status = Number(details?.statusCode || 200);
     if (sourceEvent === 'onResponseStarted' && (status < 200 || status >= 400)) return;
@@ -884,13 +896,23 @@ ipcMain.handle('plasma:player-set-subtitle', async (_event, { webContentsId, mod
         trackEl.src = blobUrl;
         trackEl.default = true;
         trackEl.setAttribute('data-plasma-sub', '1');
+        const applyLine = () => {
+          try {
+            if (!trackEl.track) return;
+            trackEl.track.mode = 'showing';
+            const bottomPct = Math.max(0, Math.min(85, Number(cs.bottomPct ?? 4)));
+            const lineVal = Math.max(5, Math.min(96, 94 - bottomPct));
+            if (trackEl.track.cues && trackEl.track.cues.length) {
+              for (const cue of Array.from(trackEl.track.cues)) {
+                try { cue.snapToLines = false; cue.line = lineVal; } catch {}
+              }
+            }
+          } catch {}
+        };
+        trackEl.addEventListener('load', applyLine, { once: true });
         activeVideo.appendChild(trackEl);
 
-        setTimeout(() => {
-          try {
-            if (trackEl.track) trackEl.track.mode = 'showing';
-          } catch {}
-        }, 60);
+        setTimeout(applyLine, 60);
 
         return { ok: true, applied: 'external' };
       }

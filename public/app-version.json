@@ -1,1 +1,1 @@
-{ "version": "1.1.7", "pwa": "plasma-pwa-v1.1.7", "apkDate": "30/12/2026 22:02", "notes": "Ajuste manual de legendas aprimorado (campo editavel, botao 0s, direcao no toast, fix hls.js e snapshot de cues) + fix foco/workspace no Electron/Wayland." }
+{ "version": "1.1.14", "apkDate": "31/12/2026 10:22", "notes": "Estilo/altura de legendas no player, resiliencia HLS, deteccao de anime, fallback Archive para series, Torrent/ReAnime sem auth local, bloqueio de propaganda/duracao e fix player proprio Android v2.8.1" }
