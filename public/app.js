@@ -739,8 +739,8 @@
   function rememberKuhiProvider(anilistId, provider, elapsedMs) {
     const id = Number(anilistId);
     const prov = String(provider || '').trim().toLowerCase();
-    // Só lembra se o provedor respondeu rápido (<=20s), evitando travar saltos num provedor lento
-    if (!id || !prov || Number(elapsedMs) > 20000) return;
+    // Só lembra se o provedor respondeu rápido (<=20s) e não for reanime (flixcloud encriptado/403)
+    if (!id || !prov || prov === 'reanime' || Number(elapsedMs) > 20000) return;
     kuhiWinnerProvider.set(id, { provider: prov, elapsedMs: Number(elapsedMs) || 0, ts: Date.now() });
     if (kuhiWinnerProvider.size > 60) {
       const oldest = kuhiWinnerProvider.keys().next().value;
@@ -752,8 +752,8 @@
     if (hit && Date.now() - hit.ts < KUHI_WINNER_TTL_MS) return hit.provider;
     return '';
   }
-  function buildKuhiExtractUrl(anilistId, ep, type) {
-    const pref = getKuhiPreferredProvider(anilistId);
+  function buildKuhiExtractUrl(anilistId, ep, type, forceProvider = '') {
+    const pref = String(forceProvider || getKuhiPreferredProvider(anilistId) || '').trim();
     return `${getApiBase()}/api/kuhi/anime/extract/${Number(anilistId)}?e=${Number(ep)}&type=${encodeURIComponent(type)}${pref ? `&provider=${encodeURIComponent(pref)}` : ''}`;
   }
   function cancelKuhiPrefetch({ clearHover = false } = {}) {
@@ -2339,8 +2339,14 @@
   }
 
   // Seleciona apenas streams realmente reproduzíveis no <video>/hls.js (nunca páginas HTML "embed")
+  function isBrokenKuhiStreamUrl(url) {
+    return /flixcloud\.cc\/_v[78]\//i.test(String(url || ''));
+  }
+
   function pickPlayableKuhiStream(streams) {
-    const list = Array.isArray(streams) ? streams.filter((x) => x && x.url && String(x.type || '').toLowerCase() !== 'embed') : [];
+    const list = Array.isArray(streams)
+      ? streams.filter((x) => x && x.url && String(x.type || '').toLowerCase() !== 'embed' && !isBrokenKuhiStreamUrl(x.url))
+      : [];
     const isHls = (x) => String(x.type || '').toLowerCase() === 'hls' || /\.m3u8(\?|$|#)/i.test(String(x.url));
     const isDirectVideo = (x) => /\.(mp4|webm|m4v)(\?|$|#)/i.test(String(x.url));
     return (
@@ -2382,15 +2388,17 @@
     try {
       overlayShow(`Consultando servidores de anime (Kuhi)…${statusNote ? ` ${statusNote}` : ''}`);
       // 1ª tentativa: tenta primeiro o provedor vencedor rápido (se houver). Só repete em erro transitório de rede/502.
-      const grab = async (type, timeoutMs = 45000) => {
+      const grab = async (type, timeoutMs = 45000, forceProvider = '') => {
         const t0 = Date.now();
-        const r = await fetch(buildKuhiExtractUrl(anilistId, ep, type), { signal: AbortSignal.timeout(timeoutMs) });
+        const r = await fetch(buildKuhiExtractUrl(anilistId, ep, type, forceProvider), { signal: AbortSignal.timeout(timeoutMs) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
         const st = pickPlayableKuhiStream(d.streams);
         if (!st) {
-          const err = new Error('sem streams');
-          err.noStreams = true;
+          const hadBrokenFlix = Array.isArray(d.streams) && d.streams.some((x) => x && isBrokenKuhiStreamUrl(x.url));
+          const err = new Error(hadBrokenFlix ? 'stream flixcloud encriptado/inválido' : 'sem streams');
+          err.noStreams = !hadBrokenFlix;
+          err.brokenFlix = hadBrokenFlix;
           throw err;
         }
         rememberKuhiProvider(anilistId, d.provider, Date.now() - t0);
@@ -2400,9 +2408,14 @@
       try {
         ({ d: data, st: stream } = await grab(t, 45000));
       } catch (e1) {
-        if (e1?.noStreams) throw e1;
-        overlayShow(`Provedores de anime demoraram — tentando de novo (Kuhi)…`);
-        ({ d: data, st: stream } = await grab(t, 30000));
+        if (e1?.brokenFlix) {
+          overlayShow('Reanime retornou stream encriptado — tentando Anikoto (Kuhi)…');
+          ({ d: data, st: stream } = await grab(t, 35000, 'anikoto'));
+        } else {
+          if (e1?.noStreams) throw e1;
+          overlayShow(`Provedores de anime demoraram — tentando de novo (Kuhi)…`);
+          ({ d: data, st: stream } = await grab(t, 30000));
+        }
       }
       console.log(`[Plasma Kuhi] ${srvDef.id} ep${ep}: provider=${data.provider} ${stream.url.slice(0, 90)}`);
       // Legendas nativas do Kuhi (.ass/.srt) convertidas p/ VTT via proxy
