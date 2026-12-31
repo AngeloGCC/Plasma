@@ -1,1 +1,1 @@
-{ "version": "1.0.12", "pwa": "plasma-pwa-v1.0.12", "apkDate": "30/12/2026 21:03", "notes": "Fix controles do player proprio + fix Kuhi (ignora flixcloud _v7/_v8 encriptado e faz fallback para anikoto) + fix filmes antigos (Internet Archive)." }
+{ "version": "1.1.0", "pwa": "plasma-pwa-v1.1.0", "apkDate": "30/12/2026 21:03", "notes": "Fix filmes antigos (Internet Archive auto-fallback, CORS, ranking e torrents por seeders) + fix controles do player proprio + fix Kuhi (fallback para anikoto)." }
