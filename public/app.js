@@ -3,7 +3,7 @@
 (() => {
   const isElectron = Boolean(window.plasmaBridge?.isElectron);
   const isPlasmaAndroidApp = Boolean(window.PlasmaAndroidApp) || /PlasmaAndroidApp\//i.test(navigator.userAgent || '');
-  const LATEST_ANDROID_VERSION = '2.8.1';
+  const LATEST_ANDROID_VERSION = '2.8.2';
   const androidStreamListeners = new Set();
   window.__onPlasmaAndroidStreamCaptured = (payload) => {
     androidStreamListeners.forEach((fn) => {
@@ -2173,6 +2173,7 @@
     video.controls = false;
     video.autoplay = true;
     video.playsInline = true;
+    video.poster = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
     video.dataset.streamUrl = rawStreamUrl;
     video.style.width = '100%';
     video.style.height = '100%';
@@ -2238,6 +2239,19 @@
     };
     video.addEventListener('loadedmetadata', () => { checkExpectedRuntimeMismatch(); });
     video.addEventListener('durationchange', () => { checkExpectedRuntimeMismatch(); });
+
+    // Watchdog de inicialização: se o stream travar em readyState < 2 (ex.: relay/CDN bloqueado no celular),
+    // limpa o cache e avança automaticamente para o próximo servidor em vez de ficar congelado.
+    const startWatchdog = setTimeout(() => {
+      if (state.player.open && state.player.nativeVideoEl === video && video.readyState < 2 && !video.ended) {
+        console.warn('[Plasma Harvest] Watchdog: vídeo sem frames após 12s — trocando de servidor.');
+        handleFatalError('sem resposta de vídeo após 12s');
+      }
+    }, 12000);
+    const clearStartWatchdog = () => clearTimeout(startWatchdog);
+    video.addEventListener('loadeddata', clearStartWatchdog, { once: true });
+    video.addEventListener('playing', clearStartWatchdog, { once: true });
+    video.addEventListener('error', clearStartWatchdog, { once: true });
 
     if (isHlsSource && window.Hls && window.Hls.isSupported()) {
       const hls = new window.Hls({
@@ -3717,9 +3731,10 @@
     const showBarTemp = () => {
       customBar.classList.remove('bar-hidden');
       clearTimeout(customBarHideTimer);
-      if (!video.paused && !isScrubbing && $('cpbSettingsPopover')?.classList.contains('hidden')) {
+      // Nunca esconde a barra enquanto o vídeo ainda não carregou nenhum frame (evita tela sem controles no celular)
+      if (!video.paused && video.readyState >= 2 && !isScrubbing && $('cpbSettingsPopover')?.classList.contains('hidden')) {
         customBarHideTimer = setTimeout(() => {
-          if (!video.paused && !isScrubbing && $('cpbSettingsPopover')?.classList.contains('hidden')) {
+          if (!video.paused && video.readyState >= 2 && !isScrubbing && $('cpbSettingsPopover')?.classList.contains('hidden')) {
             customBar.classList.add('bar-hidden');
           }
         }, 2800);
@@ -3753,6 +3768,7 @@
 
     if (stage) {
       stage.onmousemove = showBarTemp;
+      stage.ontouchstart = () => { if (!customBar.classList.contains('hidden')) showBarTemp(); };
       stage.onmouseleave = () => {
         if (!video.paused && !isScrubbing && $('cpbSettingsPopover')?.classList.contains('hidden')) {
           customBar.classList.add('bar-hidden');

@@ -1,1 +1,1 @@
-{ "version": "1.1.14", "apkDate": "31/12/2026 10:22", "notes": "Estilo/altura de legendas no player, resiliencia HLS, deteccao de anime, fallback Archive para series, Torrent/ReAnime sem auth local, bloqueio de propaganda/duracao e fix player proprio Android v2.8.1" }
+{ "version": "1.1.15", "apkDate": "31/12/2026 12:20", "notes": "Fix player proprio no Android v2.8.2 (sniff #EXTM3U e cookies no relay local, remove poster cinza padrao, watchdog 12s e controles sempre visiveis antes do 1o frame)" }
