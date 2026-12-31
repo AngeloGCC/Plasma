@@ -1,1 +1,1 @@
-{ "version": "1.0.11", "pwa": "plasma-pwa-v1.0.11", "apkDate": "30/12/2026 20:52", "notes": "Fix filmes antigos (The Spider's Web) com fallback automatico para Internet Archive, CORS, ranking e ordenacao de torrents por seeders." }
+{ "version": "1.0.12", "pwa": "plasma-pwa-v1.0.12", "apkDate": "30/12/2026 21:03", "notes": "Fix controles do player proprio + fix Kuhi (ignora flixcloud _v7/_v8 encriptado e faz fallback para anikoto) + fix filmes antigos (Internet Archive)." }
